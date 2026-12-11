@@ -12,6 +12,8 @@
 !scripts/make_charts.py
 !scripts/build_site_data.py
 !scripts/build_map_data.py
+!scripts/build_map_data_5m.py
+!scripts/build_state_list.py
 !scripts/design.py
 !scripts/build_pixel_font.py
 
@@ -24,6 +26,8 @@
 !data_clean/
 !data_clean/sharkonomics_counties.csv
 !data_clean/county_boundaries.geojson
+!data_clean/county_boundaries_5m.geojson
+!data_clean/states.csv
 
 !output/
 !output/charts/

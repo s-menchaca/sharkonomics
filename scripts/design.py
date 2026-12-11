@@ -1,8 +1,9 @@
-"""Look and layout of Sharkonomics: the opening banner, page styles and the What If? rank board.
+"""Look and layout of Sharkonomics: the banner, the depth rail, the page styles and the What If? rank board.
 
 The lettering and the shark are drawn here from small pixel grids. No data or scoring happens in this file.
 """
 import base64
+import math
 from html import escape
 from pathlib import Path
 
@@ -87,6 +88,55 @@ SHRIMP = [
 ]
 
 
+FIN = [  # dorsal fin cutting the surface
+    '.......#......',
+    '.......##.....',
+    '......###.....',
+    '......####....',
+    '.....#####....',
+    '.....######...',
+    '....#######...',
+    '....########..',
+    '...##########.',
+    '..############',
+    'wwwwwwwwwwwwww',
+    '.ww..ww..ww..w',
+]
+TOOTH = [  # shark tooth, point up
+    '....##....',
+    '....##....',
+    '...####...',
+    '...####...',
+    '..######..',
+    '..######..',
+    '.########.',
+    '.########.',
+    '.###..###.',
+]
+SHARK_SMALL = [
+    '.......#......',
+    '.....####....#',
+    '..#e#######.##',
+    '##############',
+    '.oooooooooo##.',
+    '.....##.......',
+]
+
+
+def _sonar_shark() -> list:
+    """A small shark inside a ring, drawn on a 21 by 21 grid."""
+    grid = [['.'] * 21 for _ in range(21)]
+    for y in range(21):
+        for x in range(21):
+            if 9 <= math.hypot(x - 10, y - 10) < 10.3:
+                grid[y][x] = '+'
+    for dy, row in enumerate(SHARK_SMALL):
+        for dx, cell in enumerate(row):
+            if cell != '.':
+                grid[7 + dy][3 + dx] = cell
+    return [''.join(row) for row in grid]
+
+
 def _art(rows: list, colors: dict) -> str:
     return _svg(len(rows[0]), len(rows), _cells(rows, colors))
 
@@ -110,10 +160,14 @@ def _shark() -> str:
     return _svg(len(SHARK[0]), len(SHARK), _cells(SHARK, {'#': '#2b6f95', 'o': '#b9dbe8', 'e': CORAL}))
 
 
-# how deep each part of the page sits: teal at the top, blue-black at the bottom
-ZONES = {'teal': ('#0e6074', '#07293f'), 'grounds': ('#06182c', '#041224'), 'compare': ('#05162a', '#041020'),
-         'whatif': ('#030d1d', '#020914'), 'how': ('#020914', '#01060d')}
-DITHER = 'repeating-conic-gradient(rgba(190,240,255,.045) 0 25%, transparent 0 50%) 0 0 / 6px 6px'
+# the water behind each view, from the top of the screen to the bottom: shallow teal to blue-black
+VIEWS = ['Home', 'Preferences', 'Rankings', 'The Feeding Grounds', 'Compare', 'What If?', 'How This Works']
+WATER = {'Home': ('#0e6074', '#07293f'), 'Preferences': ('#0e6074', '#07293f'), 'Rankings': ('#0b5468', '#06283d'),
+         'The Feeding Grounds': ('#06182c', '#041224'), 'Compare': ('#05162a', '#041020'),
+         'What If?': ('#030d1d', '#020914'), 'How This Works': ('#04101f', '#01060d')}
+HOME_TEXT = ('Sharkonomics ranks U.S. counties for a finance graduate by finance pay, rent and unemployment, plus '
+             'optional job-market size and weather, weighted by what you care about.')
+DITHER ='repeating-conic-gradient(rgba(190,240,255,.045) 0 25%, transparent 0 50%) 0 0 / 6px 6px'
 SCANLINES = 'repeating-linear-gradient(0deg, rgba(255,255,255,.16) 0 1px, transparent 1px 4px)'
 # square corners cut in two pixel steps
 NOTCHED = ('polygon(0 8px, 4px 8px, 4px 4px, 8px 4px, 8px 0, calc(100% - 8px) 0, calc(100% - 8px) 4px, '
@@ -123,39 +177,33 @@ NOTCHED = ('polygon(0 8px, 4px 8px, 4px 4px, 8px 4px, 8px 0, calc(100% - 8px) 0,
            '0 calc(100% - 8px))')
 
 
-def _zones() -> str:
-    """Full-width water behind each part of the page, with a stepped edge where the depth changes."""
-    names = ', '.join(f'.st-key-zone_{name}' for name in ZONES)
-    css = (f'{names} {{ position: relative; isolation: isolate; padding: .6rem 0 1.4rem; }}\n'
-           + ', '.join(f'.st-key-zone_{name}::before' for name in ZONES)
-           + ' { content: ""; position: absolute; z-index: -2; top: -1rem; bottom: 0; left: 50%; width: 100vw; '
-             'margin-left: -50vw; }\n'
-           + ', '.join(f'.st-key-zone_{name}::after' for name in ZONES if name != 'teal')
-           + ' { content: ""; position: absolute; z-index: -1; top: -1rem; height: 20px; left: 50%; width: 100vw; '
-             'margin-left: -50vw; }\n')
-    for name, (top, bottom) in ZONES.items():
-        css += f'.st-key-zone_{name}::before {{ background: {DITHER}, linear-gradient(180deg, {top}, {bottom}); }}\n'
-        if name != 'teal':
-            css += (f'.st-key-zone_{name}::after {{ background: url({_steps(top, "#2c7f96")}) repeat-x top left / '
-                    '64px 20px; }\n')
-    return css
-
-
-def _style() -> str:
+def _style(view: str) -> str:
+    top, bottom = WATER[view]
     font = base64.b64encode(FONT.read_bytes()).decode()
     shrimp = _art(SHRIMP, {'c': CORAL, 'p': '#ffa79d', 'e': '#07111f', 'a': '#ffa79d', 'l': CORAL})
     headings = '[data-testid="stHeading"] h2, [data-testid="stHeading"] h3[id^="chart-"]'
+    icons = ''.join(
+        f'[data-testid="stHeading"] h2#{name} {{ padding-left: 5.6rem !important; background-image: url({art}); '
+        f'background-repeat: no-repeat; background-position: 1.25rem 50%; background-size: {size} auto; '
+        'image-rendering: pixelated; }\n'
+        for name, art, size in (
+            ('feeding-grounds', _art(FIN, {'#': '#8fd3ea', 'w': '#35D8F2'}), '3.3rem'),
+            ('compare-counties', _art(TOOTH, {'#': '#fff4d6'}), '2.6rem'),
+            ('what-if', _art(_sonar_shark(), {'+': '#35D8F2', '#': '#8fd3ea', 'o': '#e6f6fb', 'e': CORAL}), '3.4rem')))
     return f"""
 @font-face {{ font-family: 'Sharkpixel'; src: url(data:font/ttf;base64,{font}) format('truetype'); }}
-.stApp {{ background: #01060d; }}
-[data-testid="stHeader"] {{ background: transparent; }}
+:root {{ --padl: 14rem; --padr: 4rem; }}
+@media (max-width: 899px) {{ :root {{ --padl: 1.2rem; --padr: 1.2rem; }} }}
+@media (max-width: 640px) {{ :root {{ --padl: .9rem; --padr: .9rem; }} }}
+.stApp {{ background: {DITHER}, linear-gradient(180deg, {top}, {bottom}); }}
+[data-testid="stHeader"], [data-testid="stToolbar"] {{ background: transparent; pointer-events: none; }}
+[data-testid="stHeader"] button, [data-testid="stHeader"] a {{ pointer-events: auto; }}
 [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stAppDeployButton"] {{
   background: rgba(7,17,31,.85); border-radius: 4px; }}
-[data-testid="stMainBlockContainer"] {{ padding-top: 0; }}
+[data-testid="stMainBlockContainer"] {{ padding: 0 var(--padr) 6rem var(--padl) !important; }}
 [data-testid="stMain"] {{ overflow-x: hidden; }}
-{_zones()}
 .sk-top {{ position: relative; isolation: isolate; padding: 58px 0 38px; }}
-.sk-sky {{ position: absolute; z-index: -1; top: 0; bottom: 0; left: 50%; width: 100vw; margin-left: -50vw;
+.sk-sky {{ position: absolute; z-index: -1; top: 0; bottom: 0; left: calc(-1 * var(--padl)); right: calc(-1 * var(--padr));
   background: {SCANLINES}, {DITHER}, linear-gradient(180deg, #8fd8e8, #d4f3f2); }}
 .sk-sky img {{ position: absolute; image-rendering: pixelated; }}
 .sk-cloud1 {{ left: 5%; top: 14px; width: 120px; }}
@@ -165,7 +213,7 @@ def _style() -> str:
 .sk-cloud5 {{ right: -24px; top: 82px; width: 110px; }}
 .sk-buoy {{ right: 7%; bottom: 12px; width: 44px; z-index: 2; }}
 .sk-wave {{ position: absolute; left: 0; right: 0; bottom: 0; height: 20px;
-  background: url({_steps(ZONES['teal'][0], '#effcff')}) repeat-x bottom left / 64px 20px; }}
+  background: url({_steps('#0e6074', '#effcff')}) repeat-x bottom left / 64px 20px; }}
 .sk-hero {{ display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem 1.4rem .9rem;
   border: 2px solid {CYAN}; border-radius: 4px; box-shadow: 6px 6px 0 rgba(4,20,40,.35);
   background: repeating-linear-gradient(0deg, rgba(255,255,255,.04) 0 1px, transparent 1px 4px),
@@ -176,7 +224,48 @@ def _style() -> str:
 .sk-hero h1 img {{ width: min(34rem, 100%); }}
 .sk-hero .sk-tag {{ margin: .7rem 0 0; color: #fff; font-size: 1.35rem; font-weight: 600; line-height: 1.3; }}
 .sk-shark {{ width: min(18rem, 30%); }}
-{headings}, [data-testid="stHeading"] h2 *, [data-testid="stHeading"] h3[id^="chart-"] * {{
+.sk-hero .sk-desc {{ margin: .6rem 0 0; max-width: 40rem; color: #dcecf5; font-size: 1.05rem; line-height: 1.5; }}
+.sk-top.compact {{ padding-bottom: 32px; }}
+.sk-top.compact .sk-kicker, .sk-top.compact .sk-tag, .sk-top.compact .sk-desc {{ display: none; }}
+.sk-top.compact .sk-hero {{ padding: .5rem 1rem .6rem; }}
+.sk-top.compact .sk-hero h1 img {{ width: min(20rem, 100%); }}
+.sk-top.compact .sk-shark {{ width: min(9rem, 28%); }}
+.st-key-home_actions {{ max-width: 40rem; margin-top: 1.6rem; }}
+.st-key-to_rankings button, .st-key-to_rankings button:hover, .st-key-to_rankings button:focus,
+.st-key-to_rankings button:active {{ background: {CORAL} !important; border-color: {CORAL} !important;
+  color: #0b1220 !important; }}
+.st-key-home_priorities button, .st-key-home_priorities button:hover, .st-key-home_priorities button:focus,
+.st-key-home_priorities button:active {{ background: {CORAL} !important; border: 2px solid {CORAL} !important;
+  color: #0b1220 !important; }}
+.st-key-home_map button, .st-key-home_map button:hover, .st-key-home_map button:focus, .st-key-home_map button:active {{
+  background: rgba(4,18,32,.75) !important; border: 2px solid {CYAN} !important; color: #fff !important; }}
+.st-key-home_priorities button, .st-key-home_map button {{ min-height: 3.6rem; }}
+.st-key-home_priorities button p, .st-key-home_map button p {{ font-size: 1.15rem; font-weight: 700; }}
+.st-key-home_priorities button:hover, .st-key-home_map button:hover {{ filter: brightness(1.12); }}
+.st-key-home_priorities button:focus-visible, .st-key-home_map button:focus-visible {{ outline: 3px solid #fff; }}
+.st-key-nav_rail_box {{ position: fixed; z-index: 100; top: 4.2rem; left: 1rem; width: 11.8rem; padding: .6rem .6rem .7rem;
+  background: rgba(5,13,26,.95); border: 2px solid {CYAN}; clip-path: {NOTCHED}; }}
+.st-key-nav_rail_box::before {{ content: 'DEPTH'; display: block; padding: .2rem .8rem .5rem; color: {CORAL};
+  font: 400 16px 'Sharkpixel', monospace; letter-spacing: .12em; }}
+.st-key-nav_rail_box [role="radiogroup"] {{ flex-direction: column; gap: .25rem; }}
+.st-key-nav_rail_box label {{ width: 100%; min-height: 2.9rem; margin: 0; padding: .5rem .8rem; cursor: pointer;
+  border-left: 6px solid transparent; border-radius: 2px; align-items: center; }}
+.st-key-nav_rail_box label > div > div:first-child {{ display: none; }}
+.st-key-nav_rail_box label p {{ color: #c8dbe8; font-size: 1.05rem; line-height: 1.25; }}
+.st-key-nav_rail_box label:hover {{ background: #0d2a44; }}
+.st-key-nav_rail_box label[data-selected="true"], .st-key-nav_rail_box label:has(input:checked) {{
+  background: #123f5c; border-left-color: {CORAL}; }}
+.st-key-nav_rail_box label[data-selected="true"] p, .st-key-nav_rail_box label:has(input:checked) p {{
+  color: #fff4d6; font-weight: 700; }}
+.st-key-nav_rail_box label:has(input:focus-visible) {{ outline: 2px solid #fff; outline-offset: -2px; }}
+.st-key-nav_menu_box {{ display: none; }}
+@media (max-width: 899px) {{
+  .st-key-nav_rail_box {{ display: none; }}
+  .st-key-nav_menu_box {{ display: block; position: fixed; z-index: 100; top: .55rem; left: .7rem; width: min(17rem, calc(100vw - 9rem));
+    padding: .3rem .45rem; background: rgba(5,13,26,.95); border: 2px solid {CYAN}; clip-path: {NOTCHED}; }}
+  .st-key-nav_menu_box [data-baseweb="select"] {{ min-height: 2.6rem; }}
+  .st-key-nav_menu_box [data-baseweb="select"] * {{ font-weight: 700; font-size: 1.05rem; }}
+}}{headings}, [data-testid="stHeading"] h2 *, [data-testid="stHeading"] h3[id^="chart-"] * {{
   font-family: 'Sharkpixel', monospace !important; font-weight: 400 !important; letter-spacing: 0;
   color: #fff4d6 !important; }}
 {headings} {{ display: inline-block; width: auto; background: #08111f; padding: .6rem 1.1rem !important;
@@ -184,7 +273,7 @@ def _style() -> str:
 [data-testid="stHeading"]:has(h2), [data-testid="stHeading"]:has(h3[id^="chart-"]) {{
   filter: drop-shadow(5px 5px 0 {CORAL}); }}
 [data-testid="stHeading"] {{ margin-bottom: .6rem; }}
-[data-testid="stHeading"] h2 {{ font-size: 2rem; line-height: 1.4; }}
+{icons}[data-testid="stHeading"] h2 {{ font-size: 2rem; line-height: 1.4; }}
 [data-testid="stHeading"] h3[id^="chart-"] {{ font-size: 1.5rem; line-height: 1.5; }}
 [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {{ color: #c3d9e8 !important; opacity: 1; }}
 [data-testid="stTable"] table {{ background: #0a1830; }}
@@ -219,13 +308,6 @@ def _style() -> str:
 .sk-arrow {{ padding-bottom: .4rem; font-size: 1.6rem; color: {CYAN}; }}
 .sk-move {{ font-weight: 700; font-size: 1.05rem; }}
 .sk-up {{ color: {CYAN}; }} .sk-down {{ color: {CORAL}; }} .sk-flat {{ color: #b7c9d9; }}
-.sk-rail {{ display: none; position: fixed; z-index: 99; left: 8px; top: 42%; width: 66px; padding: .5rem .3rem;
-  background: rgba(7,17,31,.92); border: 2px solid {CYAN}; clip-path: {NOTCHED}; }}
-.sk-rail b {{ display: block; color: {CORAL}; font: 400 8px 'Sharkpixel', monospace; text-align: center; }}
-.sk-rail a {{ display: block; padding: .45rem 0 0; text-align: center; color: #fff4d6 !important;
-  text-decoration: none !important; font-size: .72rem; line-height: 1.25; }}
-.sk-rail a:hover, .sk-rail a:focus-visible {{ color: {CYAN} !important; text-decoration: underline !important; }}
-@media (min-width: 1200px) {{ .sk-rail {{ display: block; }} }}
 .sk-swipe {{ display: none; }}
 @media (max-width: 640px) {{
   [data-testid="stMainBlockContainer"] {{ padding-left: .9rem; padding-right: .9rem; }}
@@ -238,6 +320,9 @@ def _style() -> str:
   .sk-cloud3 {{ left: 44%; width: 90px; }}
   .sk-buoy {{ width: 34px; }}
   [data-testid="stHeading"] h2 {{ font-size: 1.5rem; }}
+  [data-testid="stHeading"] h2#feeding-grounds, [data-testid="stHeading"] h2#compare-counties,
+  [data-testid="stHeading"] h2#what-if {{ padding-left: 3.8rem !important; background-position: .8rem 50%;
+    background-size: 2.4rem auto; }}
   [data-testid="stHeading"] h3[id^="chart-"] {{ font-size: 1rem; line-height: 1.7; }}
   {headings} {{ padding: .5rem .7rem !important; }}
   .sk-swipe {{ display: block; margin: 0; color: #5ee2f5; font-size: .85rem; font-weight: 600; }}
@@ -248,20 +333,26 @@ def _style() -> str:
 """
 
 
-def page_header() -> None:
-    """Page styles, the opening scene and, on wide screens, the jump links."""
-    st.html(f'<style>{_style()}</style>')
+def page_header(view: str) -> None:
+    """Page styles and the banner: the full welcome on Home, a slimmer one on every other view."""
+    st.html(f'<style>{_style(view)}</style>')
+    home = view == 'Home'
     cloud = _art(CLOUD, {'#': '#ffffff', 'o': '#c4e9f1'})
     buoy = _art(BUOY, {'y': '#ffd66b', 'm': '#33506b', 'c': CORAL, 'w': '#ffffff', 'd': '#8f3b3b'})
     sky = ''.join(f'<img class="sk-cloud{i}" src="{cloud}" alt="">' for i in range(1, 6))
-    st.html(f'<div class="sk-top"><div class="sk-sky">{sky}<img class="sk-buoy" src="{buoy}" alt="">'
-            '<div class="sk-wave"></div></div><div class="sk-hero">'
+    st.html(f'<div class="sk-top{"" if home else " compact"}"><div class="sk-sky">{sky}'
+            f'<img class="sk-buoy" src="{buoy}" alt=""><div class="sk-wave"></div></div><div class="sk-hero">'
             '<div class="sk-copy"><p class="sk-kicker">DIVE INTO COUNTY DATA</p>'
             f'<h1><img src="{_title()}" alt="Sharkonomics"></h1>'
-            '<p class="sk-tag">Where should a finance graduate live?</p></div>'
-            f'<img class="sk-shark" src="{_shark()}" alt=""></div></div>'
-            '<nav class="sk-rail" aria-label="Jump to a section"><b>DEPTH</b><a href="#preferences">Preferences</a>'
-            '<a href="#rankings">Rankings</a><a href="#feeding-grounds">Map</a><a href="#what-if">What If?</a></nav>')
+            '<p class="sk-tag">Where should a finance graduate live?</p>'
+            f'<p class="sk-desc">{HOME_TEXT}</p></div>'
+            f'<img class="sk-shark" src="{_shark()}" alt=""></div></div>')
+
+
+def scroll_to_top() -> None:
+    """Start a newly chosen view at its top."""
+    st.html('<script>document.querySelector(\'[data-testid="stMain"]\').scrollTo(0, 0);</script>',
+            unsafe_allow_javascript=True)
 
 def swipe_hint() -> None:
     """Shown only on narrow screens, above a table that is wider than they are."""

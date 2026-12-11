@@ -23,6 +23,7 @@ from chart_data import NAMES, VALUE_FORMAT  # noqa: E402
 
 DATA = ROOT / 'data_clean' / 'sharkonomics_counties.csv'
 BOUNDARIES = ROOT / 'data_clean' / 'county_boundaries.geojson'  # made by scripts/build_map_data.py
+BOUNDARIES_5M = ROOT / 'data_clean' / 'county_boundaries_5m.geojson'  # made by scripts/build_map_data_5m.py, for one state
 # map classes from best to worst fit, then the colors for the visitor's light or dark theme (one blue ramp and a gray)
 MAP_CLASSES = [(70, '70 and up'), (60, '60 to under 70'), (50, '50 to under 60'), (40, '40 to under 50'),
                (30, '30 to under 40'), (0, 'under 30')]
@@ -30,11 +31,15 @@ UNRANKED = 'Not ranked'
 # Census: the boundary file "should not be displayed at scales larger than 1:20,000,000". Views are drawn at 1:21,000,000
 # at most, a margin for the projection's stretch (under 3%). Screen size assumes 96 CSS pixels per inch.
 MAP_SCALE = 21_000_000
-KM_PER_PIXEL = MAP_SCALE * 0.0254 / 96 / 1000
+# One state is drawn from the 1:5,000,000 file, which Census says not to display larger than 1:5,000,000: the same 5% margin.
+STATE_MAP_SCALE = 5_250_000
+MAP_PAD = 16  # pixels of water around the map on every side
 MAP_MIN_WIDTH = 120  # a tiny state gets this much room; the map inside stays at its own small size
 MAP_COLORS = {'light': ['#0e3d7e', '#1b64be', '#338ced', '#6aabf1', '#9dc8f7', '#cce3fd', '#b0b0b0'],
               'dark': ['#e3f1ff', '#9dc8f7', '#6aabf1', '#338ced', '#1b64be', '#0e3d7e', '#474d5e']}
-NATIONWIDE = 'Nationwide'
+STATES = ROOT / 'data_clean' / 'states.csv'  # made by scripts/build_state_list.py
+NATIONWIDE = 'Nationwide'  # what is stored when no state is chosen; people see ALL_AREAS
+ALL_AREAS = 'All states, DC and Puerto Rico'  # the data has no other territory
 CUSTOM = 'Custom'
 DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113',  # Benton County, AR and Dallas County, TX
                     'whatif_county': '48113'}
@@ -67,6 +72,36 @@ def data_version() -> str:
 def load_table(version: str) -> pd.DataFrame:
     """version changes with the data or the loader, so an updated app is never handed the old cached table."""
     return scoring.load_counties(DATA)
+
+
+@st.cache_data
+def load_state_names() -> dict:
+    """Postal code to full name, from the Census boundary file's own attribute table."""
+    states = pd.read_csv(STATES, dtype=str)
+    return dict(zip(states.USPS, states.STATE_NAME))
+
+
+STATE_NAMES = load_state_names()
+
+
+def state_label(code: str) -> str:
+    """How a state reads in a picker; typing either the name or the postal code finds it."""
+    return ALL_AREAS if code == NATIONWIDE else f'{STATE_NAMES[code]} ({code})'
+
+
+def pick_state(widget: str) -> None:
+    """Preferences and the map each have a state picker; both write the one state the whole site uses."""
+    st.session_state.state = st.session_state[widget]
+
+
+def show_all_states() -> None:
+    st.session_state.state = NATIONWIDE
+
+
+def state_picker(widget: str, label: str = 'State') -> None:
+    st.session_state[widget] = st.session_state.state
+    st.selectbox(label, [NATIONWIDE, *sorted(STATE_NAMES, key=STATE_NAMES.get)], key=widget, format_func=state_label,
+                 on_change=pick_state, args=(widget,), placeholder='Type a state name or code')
 
 
 def apply_preset() -> None:
@@ -288,7 +323,7 @@ def better_on(factor: str, values: list, names: list) -> str:
 
 def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, names: dict) -> None:
     st.header('Compare Counties', anchor='compare-counties')
-    st.caption('Uses the weights above. The state filter does not limit which counties you can compare. '
+    st.caption('Uses your weights from Preferences. The state filter does not limit which counties you can compare. '
                'Click a box and type to search.')
     options = sorted(names, key=names.get)
     left, right = st.columns(2)
@@ -383,10 +418,10 @@ def not_ranked_reason(county: pd.Series, row: pd.Series, weights: dict) -> str:
 
 
 @st.cache_resource
-def load_shapes(version: str) -> tuple:
+def load_shapes(path: str, version: str) -> tuple:
     """County shapes, their bounding boxes and the map's units. version changes with the file, so an updated app reads
     the new one."""
-    collection = json.loads(BOUNDARIES.read_text(encoding='utf-8'))
+    collection = json.loads(Path(path).read_text(encoding='utf-8'))
     shapes, boxes = {}, {}
     for feature in collection['features']:
         geometry = feature['geometry']
@@ -396,18 +431,20 @@ def load_shapes(version: str) -> tuple:
     return shapes, boxes, collection['km_per_map_unit'], collection['inset_scale']
 
 
-def map_view(boxes: list, km_per_unit: float) -> tuple:
+def map_view(boxes: list, km_per_unit: float, display_scale: int) -> tuple:
     """Place these counties at the largest scale allowed, or smaller if the screen is narrower than that.
 
     Returns the chart's width in pixels; its height and the projection's scale and translation, as Vega expressions of
     the width the chart actually gets; and the longer side of the map in pixels at the allowed scale.
     """
     left, bottom, right, top = (pick(side) for pick, side in zip((min, min, max, max), zip(*boxes)))
-    wide, tall, most = right - left, top - bottom, km_per_unit / KM_PER_PIXEL  # most: pixels per map unit
-    scale = f'min({most:.6f}, (width - 4) / {wide:.2f})'
-    height = f'{tall:.2f} * {scale} + 6'
-    translate = f'[width / 2 - {(left + right) / 2:.2f} * {scale}, 3 + {top:.2f} * {scale}]'  # centered; 3 pixels above
-    return max(MAP_MIN_WIDTH, int(wide * most) + 8), height, scale, translate, max(wide, tall) * most
+    km_per_pixel = display_scale * 0.0254 / 96 / 1000  # the ground one pixel covers at the largest scale allowed
+    wide, tall, most = right - left, top - bottom, km_per_unit / km_per_pixel  # most: pixels per map unit
+    # the whole area, with MAP_PAD pixels clear on every side, in the width the chart actually gets; the height follows
+    scale = f'min({most:.6f}, (width - {2 * MAP_PAD}) / {wide:.2f})'
+    height = f'{tall:.2f} * {scale} + {2 * MAP_PAD}'
+    translate = f'[width / 2 - {(left + right) / 2:.2f} * {scale}, {MAP_PAD} + {top:.2f} * {scale}]'
+    return max(MAP_MIN_WIDTH, int(wide * most) + 2 * MAP_PAD), height, scale, translate, max(wide, tall) * most
 
 
 def map_class(fit: float) -> str:
@@ -423,9 +460,18 @@ def pick_from_map(key: str) -> None:
         st.session_state.map_clicks = st.session_state.get('map_clicks', 0) + 1
 
 
+def go(view: str) -> None:
+    st.session_state.view = view
+
+
+def pick_view(widget: str) -> None:
+    """The depth rail (wide screens) and the menu (narrow screens) both land here."""
+    st.session_state.view = st.session_state[widget]
+
+
 def open_in_what_if(geoid: str) -> None:
     st.session_state.whatif_county = geoid
-    st.session_state.map_sent = ('What If?', 'what-if', geoid)
+    go('What If?')
 
 
 def compare_county(geoid: str) -> None:
@@ -433,19 +479,36 @@ def compare_county(geoid: str) -> None:
     if st.session_state.county_b == geoid:
         st.session_state.county_b = st.session_state.county_a
     st.session_state.county_a = geoid
-    st.session_state.map_sent = ('Compare Counties', 'compare-counties', geoid)
+    go('Compare')
 
 
 def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict,
                          names: dict) -> None:
     st.header('The Feeding Grounds', anchor='feeding-grounds')
-    st.caption(f"{'Every county' if state is None else f'Counties in {state}'}, colored by fit score under your choices "
-               'above. Hover for details. Click or tap a county, or search for one under the map.')
+    with st.container(key='state_bar'):  # the same state as in Preferences; the map frames it
+        pick, reset = st.columns([4, 1], vertical_alignment='bottom')
+        with pick:
+            state_picker('state_map', 'State')
+        reset.button('Show all', key='show_all', on_click=show_all_states, width='stretch')
+    in_area = int(result.in_area.sum())
+    if state is None:
+        st.markdown(f'**Viewing:** {ALL_AREAS}. {summary["ranked_nationwide"]:,} of {in_area:,} counties ranked.')
+    else:
+        st.markdown(f'**Viewing:** {STATE_NAMES[state]} ({state}). {summary["ranked_in_area"]:,} of {in_area:,} '
+                    f'{"county" if in_area == 1 else "counties"} ranked. Fit scores and nationwide ranks do not change '
+                    f'with the state; the rank in {STATE_NAMES[state]} is shown separately.')
+    st.caption(f"{'Every county' if state is None else f'Counties in {STATE_NAMES[state]}'}, colored by fit score under "
+               'your choices in Preferences. Hover for details. Click or tap a county, or search for one under the map.')
     if summary['message']:
         st.info(f"{summary['message']} Until then every county is gray.")
+    elif state and not summary['ranked_in_area']:
+        reasons = why_nothing_ranks(table, state, [f for f, w in weights.items() if w])
+        st.warning(f'No county in {STATE_NAMES[state]} can be ranked with these weights, so every county here is gray. '
+                   + ' '.join(reasons) + ' Set that importance to 0 or choose another state.')
 
     picked = st.session_state.get('map_county')
-    shapes, boxes, km_per_unit, insets = load_shapes(hashlib.sha256(BOUNDARIES.read_bytes()).hexdigest())
+    source = BOUNDARIES if state is None else BOUNDARIES_5M  # a single state is drawn closer, from the 1:5,000,000 file
+    shapes, boxes, km_per_unit, insets = load_shapes(str(source), hashlib.sha256(source.read_bytes()).hexdigest())
     ranked_total = summary['ranked_nationwide']
     in_view = result[result.in_area]
     features = []
@@ -475,7 +538,9 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
             *([alt.Tooltip('state_rank:N', title=f'Rank in {state}')] if state else []),
             alt.Tooltip('status:N', title='Status')]
     # a shrunk inset (Alaska) shown by itself may be drawn larger by the same factor and stay within the scale
-    width, height, scale, translate, longest = map_view([boxes[g] for g in in_view.GEOID], km_per_unit / insets.get(state, 1))
+    # every county of the area frames the view, ranked or gray
+    width, height, scale, translate, longest = map_view([boxes[g] for g in in_view.GEOID], km_per_unit / insets.get(state, 1),
+                                                        MAP_SCALE if state is None else STATE_MAP_SCALE)
     chart = (alt.Chart(data).mark_geoshape()
              .encode(color=alt.Color('level:N', scale=alt.Scale(domain=labels, range=MAP_COLORS[mode]), legend=None),
                      stroke=alt.condition('datum.picked', alt.value(design.CORAL), alt.value(surface)),
@@ -504,10 +569,15 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
                 parts.append(f"{blank:,} {'lacks' if blank == 1 else 'lack'} {what} data")
         st.markdown(f"**{len(gray):,} gray {'county is' if len(gray) == 1 else 'counties are'} not ranked:** "
                     f"{', '.join(parts)}. A county can lack more than one. Hover or search one for its reason.")
-    st.caption('Boundaries: U.S. Census Bureau 2025 cartographic boundary file, 1:20,000,000. Shapes are simplified for '
-               'display only. Alaska, Hawaii and Puerto Rico are moved into '
-               f'insets and Alaska is shrunk. Drawn no larger than 1:{MAP_SCALE:,}, within the 1:20,000,000 limit Census sets '
-               f'for this file, so small counties are small: use the search box. {chart_data.source_note(weights)}')
+    if state is None:
+        scale_note = (f'the 1:20,000,000 file, drawn no larger than 1:{MAP_SCALE:,}, within the 1:20,000,000 limit Census sets '
+                      'for it. Alaska, Hawaii and Puerto Rico are moved into insets and Alaska is shrunk')
+    else:
+        scale_note = (f'the 1:5,000,000 file for one state, drawn no larger than 1:{STATE_MAP_SCALE:,}, within the '
+                      '1:5,000,000 limit Census sets for it')
+    st.caption(f'Boundaries: U.S. Census Bureau 2025 cartographic boundary files; this view uses {scale_note}. Shapes are '
+               'simplified for display only, so small counties are small: use the search box. '
+               f'{chart_data.source_note(weights)}')
 
     with chooser:
         show_county_card(table, weights, state, result, summary, names)
@@ -537,10 +607,7 @@ def show_county_card(table: pd.DataFrame, weights: dict, state, result: pd.DataF
         left, right = st.columns(2)
         left.button('Open in What If?', key='open_whatif', on_click=open_in_what_if, args=(geoid,), width='stretch')
         right.button('Compare this county', on_click=compare_county, args=(geoid,), width='stretch')
-        sent = st.session_state.pop('map_sent', None)
-        if sent:
-            section, anchor, county = sent
-            st.success(f'{names[county]} is now in [{section}](#{anchor}). Your preferences did not change.')
+        st.caption('Either button opens that view with this county chosen. Your preferences do not change.')
 
 
 def reset_what_if() -> None:
@@ -573,7 +640,7 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
     """Current choices beside a trial copy. The trial has its own widgets and changes nothing else on the page."""
     st.header('What If?', anchor='what-if')
     st.caption('Pick a county and try different importance weights, target temperature or month. Nothing here changes '
-               'your preferences above or your Compare Counties picks.')
+               'your preferences or your Compare Counties picks.')
     geoid = st.selectbox('County to test', sorted(names, key=names.get), format_func=names.get, key='whatif_county')
     name = names[geoid]
 
@@ -589,8 +656,8 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
         st.markdown('**Current choices**')
         st.markdown('\n'.join(f'- {NAMES[f]} importance: **{w}**' for f, w in weights.items())
                     + f'\n- Target temperature: **{target}°F**\n- Month: **{scoring.MONTHS[month - 1]}**'
-                    + f'\n- State filter: **{state or NATIONWIDE}** (used on both sides)')
-        st.caption('Change these with the controls at the top of the page.')
+                    + f'\n- Area: **{state_label(state or NATIONWIDE)}** (used on both sides)')
+        st.caption('Change these in Preferences.')
     with right.container(border=True):
         st.markdown('**Try a change**')
         trial_weights = {f: st.slider(f'{NAMES[f]} importance (trial)', 0, 5, key=f'whatif_weight_{f}')
@@ -701,7 +768,7 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
     design.swipe_hint()
     st.table(pd.DataFrame(rows, columns=['Measure', *sides, 'Change']).set_index('Measure'))
     st.caption(f'Results for {name}. Points are importance × factor score ÷ the sum of the importances, and add up to '
-               'the fit score apart from rounding. Changing a weight, the temperature or the month at the top of the page '
+               'the fit score apart from rounding. Changing a weight, the temperature or the month in Preferences '
                'starts the trial again from your new choices.')
 
 
@@ -903,45 +970,92 @@ for key, geoid in DEFAULT_COUNTIES.items():
 st.session_state.setdefault('weather_target', scoring.DEFAULT_TARGET)
 st.session_state.setdefault('weather_month', scoring.DEFAULT_MONTH)
 
-design.page_header()
+st.session_state.setdefault('state', NATIONWIDE)
+st.session_state.setdefault('view', 'Home')
+# A control that is not drawn in the current view would lose its value. Writing each one back keeps it, so
+# preferences, county picks and trial settings survive moving between views.
+for key in list(st.session_state):
+    if key.startswith(('weight_', 'whatif_', 'weather_')) or key in ('preset', 'state', 'county_a', 'county_b',
+                                                                       'map_county', 'map_clicks'):
+        st.session_state[key] = st.session_state[key]
 
-with st.container(key='zone_teal'):  # each zone is one depth of water, styled in scripts/design.py
+# the visitor's choices, read before any view is drawn so every view scores the same way
+weights = {factor: st.session_state[f'weight_{factor}'] for factor in scoring.FACTORS}
+target, month = st.session_state.weather_target, st.session_state.weather_month
+state = None if st.session_state.state == NATIONWIDE else st.session_state.state
+table = scoring.with_weather(table, target, month)
+VALUE_LABEL['weather'] = f'Degrees from {target}°F'
+AVERAGE = f'{scoring.MONTHS[month - 1]} average, 2016–2025 (°F)'
+result, summary = scoring.rank_counties(table, weights, state)
+
+
+def weights_line() -> str:
+    total = sum(weights.values())
+    if not total:
+        return '**Weights in use:** none, so no county is ranked.'
+    return '**Weights in use:** ' + ' · '.join(
+        f'{NAMES[f]} {w} ({w / total:.1%})' if w else f'{NAMES[f]} 0 (not used)' for f, w in weights.items())
+
+
+def show_home() -> None:
+    with st.container(key='home_actions'):
+        left, right = st.columns(2)
+        left.button('Set my priorities', key='home_priorities', on_click=go, args=('Preferences',), width='stretch')
+        right.button('Explore the map', key='home_map', on_click=go, args=('The Feeding Grounds',), width='stretch')
+        st.caption(f"The {st.session_state.preset} preset is on to start. You can change it in Preferences at any time.")
+
+
+def show_preferences() -> None:
     st.header('What matters most to you?', anchor='preferences')
     st.radio('Preset', [*scoring.PRESETS, CUSTOM], key='preset', on_change=apply_preset, horizontal=True)
     st.markdown(f'Active preset: **{st.session_state.preset}**. The sliders show its weights, from 0 (not used) to 5. '
                 'Move any of them to make your own.')
-    weights = {}
     for column, factor in zip(st.columns(len(scoring.FACTORS)), scoring.FACTORS):
-        weights[factor] = column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}',
-                                        on_change=mark_custom, help=SLIDER_HELP[factor])
-
+        column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}', on_change=mark_custom,
+                      help=SLIDER_HELP[factor])
     with st.container(border=True, key='weather_box'):
         st.markdown('**Weather Fit**: your ideal temperature. Raise **Weather Fit importance** above to let it affect the '
                     'ranking.')
-        target = st.slider('Target average temperature (°F)', *scoring.TARGET_RANGE, key='weather_target')
-        month = st.select_slider('Month', options=list(range(1, 13)), format_func=lambda m: scoring.MONTHS[m - 1],
-                                 key='weather_month')
-    table = scoring.with_weather(table, target, month)
-    VALUE_LABEL['weather'] = f'Degrees from {target}°F'
-    AVERAGE = f'{scoring.MONTHS[month - 1]} average, 2016–2025 (°F)'
+        st.slider('Target average temperature (°F)', *scoring.TARGET_RANGE, key='weather_target')
+        st.select_slider('Month', options=list(range(1, 13)), format_func=lambda m: scoring.MONTHS[m - 1],
+                         key='weather_month')
+    state_picker('state_prefs')
+    st.markdown(weights_line())
+    st.button('See my rankings', key='to_rankings', on_click=go, args=('Rankings',))
 
-    choice = st.selectbox('State', [NATIONWIDE, *sorted(table.USPS.unique())], key='state')
-    state = None if choice == NATIONWIDE else choice
 
-    total = sum(weights.values())
-    if total:
-        st.markdown('**Weights in use:** ' + ' · '.join(
-            f'{NAMES[f]} {w} ({w / total:.1%})' if w else f'{NAMES[f]} 0 (not used)' for f, w in weights.items()))
-
-    result, summary = scoring.rank_counties(table, weights, state)
+def show_rankings() -> None:
     st.header('Rankings', anchor='rankings')
+    st.caption(f"{weights_line().replace('**', '')} · Area: {state_label(st.session_state.state)}. Change them in Preferences.")
     show_ranking(table, weights, state, result, summary)
     show_top_chart(table, weights, state, result)
-with st.container(key='zone_grounds'):
+
+
+view = st.session_state.view
+# the rail (wide screens) and the menu (narrow screens) always show the current view
+st.session_state.nav_rail = st.session_state.nav_menu = view
+design.page_header(view)
+with st.container(key='nav_rail_box'):
+    st.radio('Depth', design.VIEWS, key='nav_rail', on_change=pick_view, args=('nav_rail',), label_visibility='collapsed')
+with st.container(key='nav_menu_box'):
+    st.selectbox('Go to', design.VIEWS, key='nav_menu', on_change=pick_view, args=('nav_menu',),
+                 label_visibility='collapsed')
+
+if view == 'Home':
+    show_home()
+elif view == 'Preferences':
+    show_preferences()
+elif view == 'Rankings':
+    show_rankings()
+elif view == 'The Feeding Grounds':
     show_feeding_grounds(table, weights, state, result, summary, county_names)
-with st.container(key='zone_compare'):
+elif view == 'Compare':
     show_comparison(table, weights, state, result, county_names)
-with st.container(key='zone_whatif'):
+elif view == 'What If?':
     show_what_if(table, weights, target, month, state, county_names)
-with st.container(key='zone_how'):
+else:
     show_methodology(table, weights)
+
+if st.session_state.get('shown_view') != view:  # a newly chosen view starts at its top
+    st.session_state.shown_view = view
+    design.scroll_to_top()
