@@ -6,6 +6,7 @@ Run on this computer:
 All scoring comes from scripts/scoring.py. This file only collects the visitor's choices and shows the results.
 """
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -20,6 +21,18 @@ import scoring  # noqa: E402
 from chart_data import NAMES, VALUE_FORMAT  # noqa: E402
 
 DATA = ROOT / 'data_clean' / 'sharkonomics_counties.csv'
+BOUNDARIES = ROOT / 'data_clean' / 'county_boundaries.geojson'  # made by scripts/build_map_data.py
+# map classes from best to worst fit, then the colors for the visitor's light or dark theme (one blue ramp and a gray)
+MAP_CLASSES = [(70, '70 and up'), (60, '60 to under 70'), (50, '50 to under 60'), (40, '40 to under 50'),
+               (30, '30 to under 40'), (0, 'under 30')]
+UNRANKED = 'Not ranked'
+# Census: the boundary file "should not be displayed at scales larger than 1:20,000,000". Views are drawn at 1:21,000,000
+# at most, a margin for the projection's stretch (under 3%). Screen size assumes 96 CSS pixels per inch.
+MAP_SCALE = 21_000_000
+KM_PER_PIXEL = MAP_SCALE * 0.0254 / 96 / 1000
+MAP_MIN_WIDTH = 120  # a tiny state gets this much room; the map inside stays at its own small size
+MAP_COLORS = {'light': ['#0e3d7e', '#1b64be', '#338ced', '#6aabf1', '#9dc8f7', '#cce3fd', '#b0b0b0'],
+              'dark': ['#e3f1ff', '#9dc8f7', '#6aabf1', '#338ced', '#1b64be', '#0e3d7e', '#55555a']}
 NATIONWIDE = 'Nationwide'
 CUSTOM = 'Custom'
 DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113',  # Benton County, AR and Dallas County, TX
@@ -271,7 +284,7 @@ def better_on(factor: str, values: list, names: list) -> str:
 
 
 def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, names: dict) -> None:
-    st.header('Compare Counties')
+    st.header('Compare Counties', anchor='compare-counties')
     st.caption('Uses the weights above. The state filter does not limit which counties you can compare. '
                'Click a box and type to search.')
     options = sorted(names, key=names.get)
@@ -354,6 +367,168 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
     show_pair_chart(table, weights, result, picked, names)
 
 
+def not_ranked_reason(county: pd.Series, row: pd.Series, weights: dict) -> str:
+    """Why scripts/scoring.py gave this county no fit score or rank."""
+    if not any(weights.values()):
+        return 'every importance is 0'
+    reasons = []
+    for factor in row.missing.split(', '):
+        what = {'jobs': 'finance job count', 'weather': 'average temperature'}.get(factor, NAMES[factor].lower())
+        reasons.append(f'no {what} data ({missing_reason(county, factor)})')
+    return ' and '.join(reasons)
+
+
+@st.cache_resource
+def load_shapes(version: str) -> tuple:
+    """County shapes, their bounding boxes and the map's units. version changes with the file, so an updated app reads
+    the new one."""
+    collection = json.loads(BOUNDARIES.read_text(encoding='utf-8'))
+    shapes, boxes = {}, {}
+    for feature in collection['features']:
+        geometry = feature['geometry']
+        polygons = geometry['coordinates'] if geometry['type'] == 'MultiPolygon' else [geometry['coordinates']]
+        xs, ys = zip(*(point for polygon in polygons for ring in polygon for point in ring))
+        shapes[feature['GEOID']], boxes[feature['GEOID']] = geometry, (min(xs), min(ys), max(xs), max(ys))
+    return shapes, boxes, collection['km_per_map_unit'], collection['inset_scale']
+
+
+def map_view(boxes: list, km_per_unit: float) -> tuple:
+    """Place these counties at the largest scale allowed, or smaller if the screen is narrower than that.
+
+    Returns the chart's width in pixels; its height and the projection's scale and translation, as Vega expressions of
+    the width the chart actually gets; and the longer side of the map in pixels at the allowed scale.
+    """
+    left, bottom, right, top = (pick(side) for pick, side in zip((min, min, max, max), zip(*boxes)))
+    wide, tall, most = right - left, top - bottom, km_per_unit / KM_PER_PIXEL  # most: pixels per map unit
+    scale = f'min({most:.6f}, (width - 4) / {wide:.2f})'
+    height = f'{tall:.2f} * {scale} + 6'
+    translate = f'[width / 2 - {(left + right) / 2:.2f} * {scale}, 3 + {top:.2f} * {scale}]'  # centered; 3 pixels above
+    return max(MAP_MIN_WIDTH, int(wide * most) + 8), height, scale, translate, max(wide, tall) * most
+
+
+def map_class(fit: float) -> str:
+    return next(label for floor, label in MAP_CLASSES if fit >= floor)
+
+
+def pick_from_map(key: str) -> None:
+    """A click or tap on the map fills the county picker."""
+    chosen = st.session_state[key].selection.get('county') or []
+    if chosen:
+        st.session_state.map_county = chosen[0]['GEOID']
+        # A new chart key empties the chart's selection, so clicking the same county later still counts.
+        st.session_state.map_clicks = st.session_state.get('map_clicks', 0) + 1
+
+
+def open_in_what_if(geoid: str) -> None:
+    st.session_state.whatif_county = geoid
+    st.session_state.map_sent = ('What If?', 'what-if', geoid)
+
+
+def compare_county(geoid: str) -> None:
+    """Make it the first county. If it was the second, the old first county moves there."""
+    if st.session_state.county_b == geoid:
+        st.session_state.county_b = st.session_state.county_a
+    st.session_state.county_a = geoid
+    st.session_state.map_sent = ('Compare Counties', 'compare-counties', geoid)
+
+
+def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict,
+                         names: dict) -> None:
+    st.header('The Feeding Grounds', anchor='feeding-grounds')
+    st.caption(f"{'Every county' if state is None else f'Counties in {state}'}, colored by fit score under your choices "
+               'above. Hover for details. Click or tap a county, or search for one under the map.')
+    if summary['message']:
+        st.info(f"{summary['message']} Until then every county is gray.")
+
+    picked = st.session_state.get('map_county')
+    shapes, boxes, km_per_unit, insets = load_shapes(hashlib.sha256(BOUNDARIES.read_bytes()).hexdigest())
+    ranked_total = summary['ranked_nationwide']
+    in_view = result[result.in_area]
+    features = []
+    for i, row in zip(in_view.index, in_view.itertuples()):
+        ranked = bool(row.eligible)
+        feature = {'type': 'Feature', 'geometry': shapes[row.GEOID], 'GEOID': row.GEOID,
+                   'county': names[row.GEOID], 'level': map_class(row.fit) if ranked else UNRANKED,
+                   'fit': f'{row.fit:.2f}' if ranked else 'none',
+                   'rank': f'#{int(row.national_rank):,} of {ranked_total:,}' if ranked else 'not ranked',
+                   'status': 'ranked' if ranked else not_ranked_reason(table.loc[i], result.loc[i], weights),
+                   'picked': row.GEOID == picked}
+        if state:
+            feature['state_rank'] = f"#{int(row.area_rank):,} of {summary['ranked_in_area']:,}" if ranked else 'not ranked'
+        features.append(feature)
+    features.sort(key=lambda feature: feature['picked'])  # drawn last, so its outline is on top
+
+    mode = 'dark' if st.context.theme.type == 'dark' else 'light'
+    _, ink, surface = chart_style()
+    labels = [label for _, label in MAP_CLASSES] + [UNRANKED]
+    swatch = '<span style="display:inline-block;width:0.8em;height:0.8em;margin-right:0.35em;background:{}"></span>'
+    st.markdown('**Fit score (0–100):** ' + ' '.join(f'<span style="white-space:nowrap;margin-right:0.9em">{swatch.format(color)}{label}</span>'
+                                                    for label, color in zip(labels, MAP_COLORS[mode])), unsafe_allow_html=True)
+    data = alt.Data(values={'type': 'FeatureCollection', 'features': features},
+                    format=alt.DataFormat(property='features', type='json'))
+    tips = [alt.Tooltip('county:N', title='County'), alt.Tooltip('fit:N', title='Fit score'),
+            alt.Tooltip('rank:N', title='Nationwide rank'),
+            *([alt.Tooltip('state_rank:N', title=f'Rank in {state}')] if state else []),
+            alt.Tooltip('status:N', title='Status')]
+    # a shrunk inset (Alaska) shown by itself may be drawn larger by the same factor and stay within the scale
+    width, height, scale, translate, longest = map_view([boxes[g] for g in in_view.GEOID], km_per_unit / insets.get(state, 1))
+    chart = (alt.Chart(data).mark_geoshape()
+             .encode(color=alt.Color('level:N', scale=alt.Scale(domain=labels, range=MAP_COLORS[mode]), legend=None),
+                     stroke=alt.condition('datum.picked', alt.value(ink), alt.value(surface)),
+                     strokeWidth=alt.condition('datum.picked', alt.value(3), alt.value(0.6 if state else 0.15)),
+                     tooltip=tips)
+             .project(type='identity', reflectY=True, scale={'expr': scale}, translate={'expr': translate})
+             .add_params(alt.param(name='height', expr=height),
+                         alt.selection_point(name='county', fields=['GEOID'], on='click', empty=False)))
+    key = f"feeding_map_{st.session_state.get('map_clicks', 0)}"
+    # a fixed width, shrinking on narrow screens, and no full-screen button: either could enlarge the map past its scale
+    st.html('<style>.st-key-feeding_box [data-testid="stElementToolbar"] {display: none}</style>')
+    with st.container(key='feeding_box', horizontal_alignment='center'):
+        st.altair_chart(chart, width=width, key=key, on_select=lambda: pick_from_map(key), selection_mode='county')
+    if longest < 40:
+        st.caption(f'At the allowed scale, {state} is drawn very small. Use the search box below to pick a county.')
+
+    gray = in_view[~in_view.eligible]
+    if len(gray) and not summary['message']:
+        parts = []
+        for factor in (f for f, w in weights.items() if w):
+            blank = int(table.loc[gray.index, scoring.FACTORS[factor][0]].isna().sum())
+            if blank:
+                what = {'jobs': 'finance job count', 'weather': 'temperature'}.get(factor, NAMES[factor].lower())
+                parts.append(f"{blank:,} {'lacks' if blank == 1 else 'lack'} {what} data")
+        st.markdown(f"**{len(gray):,} gray {'county is' if len(gray) == 1 else 'counties are'} not ranked:** "
+                    f"{', '.join(parts)}. A county can lack more than one. Hover or search one for its reason.")
+    st.caption('Boundaries: U.S. Census Bureau 2025 cartographic boundary file, 1:20,000,000. Shapes are simplified for '
+               'display only. Alaska, Hawaii and Puerto Rico are moved into '
+               f'insets and Alaska is shrunk. Drawn no larger than 1:{MAP_SCALE:,}, within the 1:20,000,000 limit Census sets '
+               f'for this file, so small counties are small: use the search box. {chart_data.source_note(weights)}')
+
+    geoid = st.selectbox('Find a county', sorted(names, key=names.get), index=None, format_func=names.get,
+                         key='map_county', placeholder='Type a county name')
+    if geoid is None:
+        return
+    i = table.index[table.GEOID == geoid][0]
+    row = result.loc[i]
+    with st.container(border=True):
+        st.markdown(f'**{names[geoid]}**')
+        if row.eligible:
+            line = f'Fit score **{row.fit:.2f}** · Nationwide rank **#{int(row.national_rank):,} of {ranked_total:,}**'
+            if state and row.in_area:
+                line += f" · Rank in {state} **#{int(row.area_rank):,} of {summary['ranked_in_area']:,}**"
+            st.markdown(line)
+        else:
+            st.markdown(f'**Not ranked:** {not_ranked_reason(table.loc[i], row, weights)}.')
+        if not row.in_area:
+            st.caption(f'It is outside your {state} filter, so it is not drawn on the map.')
+        left, right = st.columns(2)
+        left.button('Open in What If?', on_click=open_in_what_if, args=(geoid,), width='stretch')
+        right.button('Compare this county', on_click=compare_county, args=(geoid,), width='stretch')
+        sent = st.session_state.pop('map_sent', None)
+        if sent:
+            section, anchor, county = sent
+            st.success(f'{names[county]} is now in [{section}](#{anchor}). Your preferences did not change.')
+
+
 def reset_what_if() -> None:
     """Make the What If? trial a fresh copy of the current choices."""
     *weights, target, month = st.session_state.whatif_basis
@@ -382,7 +557,7 @@ def movement(before: float, after: float) -> str:
 
 def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, state, names: dict) -> None:
     """Current choices beside a trial copy. The trial has its own widgets and changes nothing else on the page."""
-    st.header('What If?')
+    st.header('What If?', anchor='what-if')
     st.caption('Pick a county and try different importance weights, target temperature or month. Nothing here changes '
                'your preferences above or your Compare Counties picks.')
     geoid = st.selectbox('County to test', sorted(names, key=names.get), format_func=names.get, key='whatif_county')
@@ -566,7 +741,10 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         '(`climdiv-tmpccy-v1.0.0-20261207`), '
         '[record layout and state codes](https://www.ncei.noaa.gov/pub/data/cirs/climdiv/county-readme.txt), '
         '[county code crosswalk](https://www.ncei.noaa.gov/pub/data/cirs/climdiv/county-to-climdivs.txt)\n'
-        '- County names and codes: U.S. Census Bureau 2025 county gazetteer')
+        '- County names and codes: U.S. Census Bureau 2025 county gazetteer\n'
+        '- Map boundaries: U.S. Census Bureau [2025 county cartographic boundary file]'
+        '(https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_county_20m.zip), 1:20,000,000, boundaries as of '
+        'January 1, 2025, downloaded 2026-12-10. For display only, not for measuring areas or locating addresses.')
     st.markdown(
         'Finance pay is the average annual pay of private Finance and Insurance jobs **located in the county**. It covers '
         'workers at all experience levels, full and part time, so it is **not an entry-level salary**.')
@@ -726,6 +904,7 @@ if total:
 result, summary = scoring.rank_counties(table, weights, state)
 show_ranking(table, weights, state, result, summary)
 show_top_chart(table, weights, state, result)
+show_feeding_grounds(table, weights, state, result, summary, county_names)
 show_comparison(table, weights, state, result, county_names)
 show_what_if(table, weights, target, month, state, county_names)
 show_methodology(table, weights)

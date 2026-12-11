@@ -7,7 +7,9 @@ unemployment, plus optional job-market size and weather, weighted by what the vi
 
 A "What matters most to you?" section with importance sliders and three presets (Balanced, Chase the Bag and Save on
 Rent; the page opens on Balanced, nationwide), optional Market Size and Weather Fit sliders that start at 0, a target temperature
-and month for Weather Fit, a ranking table with a state filter, a two-county comparison, two charts, a "What If?"
+and month for Weather Fit, a ranking table with a state filter, a two-county comparison, two charts, "The Feeding
+Grounds" county map colored by fit score (made from data_clean/county_boundaries.geojson, which
+scripts/build_map_data.py builds from the U.S. Census Bureau 2025 county cartographic boundary file), a "What If?"
 section that sets one county's results under the current choices beside a trial copy with its own weights, temperature
 and month, and a "How This Works" section with the scoring rules and caveats.
 
