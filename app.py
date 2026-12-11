@@ -443,8 +443,8 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         'importance starts at 0. Above 0, changing the target or the month changes fit scores and ranks.')
 
     st.subheader('Your weights and the fit score')
-    presets = ' and '.join(f"**{name}** sets pay {w['pay']}, rent {w['rent']}, unemployment {w['unemp']}"
-                           for name, w in scoring.PRESETS.items())
+    presets = '; '.join(f"**{name}** sets pay {w['pay']}, rent {w['rent']}, unemployment {w['unemp']}"
+                        for name, w in scoring.PRESETS.items())
     jobs_line = f"- Market Size: counties with that many jobs or fewer, out of the {sizes['jobs']:,} with a job count.\n"
     heat_line = (f"- Weather Fit: counties at least that far from your target, out of the {sizes['weather']:,} with "
                  'temperature data.\n')
@@ -453,8 +453,8 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
                            'weather': 'weather'}[f] for f in shown])
     st.markdown(
         'Each slider says how much a factor matters, from 0 (not used) to 5. A factor’s share of the result is its weight '
-        f'divided by the sum of the weights. {presets}. Both leave Market Size and Weather Fit at 0. Moving any importance '
-        'slider switches the preset to Custom.\n\n'
+        f'divided by the sum of the weights. {presets}. All three leave Market Size and Weather Fit at 0. A new visit starts '
+        f'on **{next(iter(scoring.PRESETS))}**, nationwide. Moving any importance slider switches the preset to Custom.\n\n'
         'Each county first gets a **factor score** from 0 to 100: the percent of counties whose value is the same as the '
         'county’s **or worse**.\n'
         f"- Pay: counties with pay at or below it, out of the {sizes['pay']:,} with pay data.\n"
@@ -549,7 +549,10 @@ st.session_state.setdefault('weather_month', scoring.DEFAULT_MONTH)
 st.title('Sharkonomics')
 st.subheader('Where should a finance graduate live?')
 
+st.header('What matters most to you?')
 st.radio('Preset', [*scoring.PRESETS, CUSTOM], key='preset', on_change=apply_preset, horizontal=True)
+st.markdown(f'Active preset: **{st.session_state.preset}**. The sliders show its weights, from 0 (not used) to 5. '
+            'Move any of them to make your own.')
 weights = {}
 for column, factor in zip(st.columns(len(scoring.FACTORS)), scoring.FACTORS):
     weights[factor] = column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}',

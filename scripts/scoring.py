@@ -12,9 +12,9 @@ DATA
     unemp  Unemployment_rate_2023       unemployment rate, 2023, percent                          lower is better
     jobs   finance_insurance_jobs_2025  private Finance and Insurance jobs, 2025 annual average   higher is better
   jobs is Market Size: existing filled jobs at employers in that industry, not job openings. It is optional, starts at
-  weight 0 in both presets, and is scored by the same rule as the other factors.
+  weight 0 in every preset, and is scored by the same rule as the other factors.
     weather  weather_degrees_off      distance from the visitor's target temperature, deg F        lower is better
-  weather is Weather Fit, also optional and 0 in both presets. The data file holds each county's 2016-2025 average for
+  weather is Weather Fit, also optional and 0 in every preset. The data file holds each county's 2016-2025 average for
   every calendar month (NOAA nClimDiv county monthly mean temperature; a month is saved only with all ten years).
   weather_degrees_off = |the chosen month's average - the target|, worked in whole hundredths of a degree, so being the
   same distance above or below the target is an exact tie. The target is a preference, not a filter: no county is left
@@ -65,7 +65,9 @@ FACTORS = {'pay': ('finance_pay_2025', 'higher'),
            'jobs': ('finance_insurance_jobs_2025', 'higher'),
            'weather': ('weather_degrees_off', 'lower')}
 OPTIONAL = ('jobs', 'weather')  # left out of charts and score rows until its weight is above 0
-PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1, 'jobs': 0, 'weather': 0},
+# a new visit starts on the first preset
+PRESETS = {'Balanced': {'pay': 3, 'rent': 3, 'unemp': 3, 'jobs': 0, 'weather': 0},
+           'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1, 'jobs': 0, 'weather': 0},
            'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1, 'jobs': 0, 'weather': 0}}
 MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
           'December')
@@ -205,7 +207,10 @@ def run_checks() -> int:
                     f'best value held by {int((values == best).sum())}; largest tie {int(shared.max())} counties at {shared.idxmax():,.1f}')
 
     # presets, nationwide
-    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2', '0.0', '0.0')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8', '0.0', '0.0'))},
+    check('a new visit starts on Balanced, 3/3/3 with the optional factors off',
+          ('Balanced', [3, 3, 3, 0, 0]), (next(iter(PRESETS)), list(next(iter(PRESETS.values())).values())))
+    expected = {'Balanced': {'05007': ('62.4', 367, ('27.8', '4.6', '29.9', '0.0', '0.0')), '48113': ('47.5', 1363, ('32.5', '2.2', '12.9', '0.0', '0.0'))},
+                'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2', '0.0', '0.0')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8', '0.0', '0.0'))},
                 'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2', '0.0', '0.0')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8', '0.0', '0.0'))}}
     results = {}
     for preset, weights in PRESETS.items():
@@ -226,11 +231,12 @@ def run_checks() -> int:
         for position, value in enumerate(order, start=1):
             first.setdefault(value, position)
         check(f'{preset} ranks match exact fractions', True, all(first[v] == result.national_rank[i] for i, v in exact.items()))
-    check('both presets rank the same counties', True,
-          bool((results['Chase the Bag'].eligible == results['Save on Rent'].eligible).all()))
+    check('every preset ranks the same counties', True,
+          all(bool((result.eligible == results['Chase the Bag'].eligible).all()) for result in results.values()))
 
     # Texas only: scores, fits and nationwide ranks stay put
-    for preset, rank_tx, rank_us, fit in (('Chase the Bag', 16, 342, '67.4'), ('Save on Rent', 128, 2147, '33.3')):
+    for preset, rank_tx, rank_us, fit in (('Balanced', 59, 1363, '47.5'), ('Chase the Bag', 16, 342, '67.4'),
+                                          ('Save on Rent', 128, 2147, '33.3')):
         result, summary = rank_counties(table, PRESETS[preset], state='TX')
         r = row(result, '48113')
         check(f'{preset} Dallas Texas rank, nationwide rank, fit', (rank_tx, rank_us, fit), (int(r.area_rank), int(r.national_rank), one(r.fit)))
@@ -238,8 +244,9 @@ def run_checks() -> int:
               (summary['ranked_in_area'], summary['missing_in_area'], summary['ranked_outside_area']))
         same = ['fit', 'national_rank'] + [f'score_{f}' for f in FACTORS]
         check(f'{preset} state filter changes no score, fit or nationwide rank', True, result[same].equals(results[preset][same]))
-    check('factor scores are the same under both presets', True,
-          results['Chase the Bag'][[f'score_{f}' for f in FACTORS]].equals(results['Save on Rent'][[f'score_{f}' for f in FACTORS]]))
+    check('factor scores are the same under every preset', True,
+          all(result[[f'score_{f}' for f in FACTORS]].equals(results['Chase the Bag'][[f'score_{f}' for f in FACTORS]])
+              for result in results.values()))
     check('areas with no ranked county', ['CT', 'DC'],
           sorted(set(table.USPS) - set(results['Chase the Bag'].USPS[results['Chase the Bag'].eligible])))
 

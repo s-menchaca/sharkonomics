@@ -5,7 +5,8 @@ unemployment, plus optional job-market size and weather, weighted by what the vi
 
 ## What is on the site
 
-Importance sliders with two presets, optional Market Size and Weather Fit sliders that start at 0, a target temperature
+A "What matters most to you?" section with importance sliders and three presets (Balanced, Chase the Bag and Save on
+Rent; the page opens on Balanced, nationwide), optional Market Size and Weather Fit sliders that start at 0, a target temperature
 and month for Weather Fit, a ranking table with a state filter, a two-county comparison, two charts, and a
 "How This Works" section with the scoring rules and caveats.
 
