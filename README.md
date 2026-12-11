@@ -8,8 +8,11 @@ unemployment, plus optional job-market size and weather, weighted by what the vi
 A "What matters most to you?" section with importance sliders and three presets (Balanced, Chase the Bag and Save on
 Rent; the page opens on Balanced, nationwide), optional Market Size and Weather Fit sliders that start at 0, a target temperature
 and month for Weather Fit, a ranking table with a state filter, a two-county comparison, two charts, "The Feeding
-Grounds" county map colored by fit score (made from data_clean/county_boundaries.geojson, which
-scripts/build_map_data.py builds from the U.S. Census Bureau 2025 county cartographic boundary file), a "What If?"
+Grounds" county map colored by fit score, with a searchable state picker that frames one state at a time (the
+nationwide map is made from data_clean/county_boundaries.geojson, which scripts/build_map_data.py builds from the U.S.
+Census Bureau 2025 county cartographic boundary file at 1:20,000,000; a single state is drawn from the more detailed
+data_clean/county_boundaries_5m.geojson, which scripts/build_map_data_5m.py builds from the 2025 file at 1:5,000,000),
+a "What If?"
 section that sets one county's results under the current choices beside a trial copy with its own weights, temperature
 and month, and a "How This Works" section with the scoring rules and caveats.
 
@@ -33,8 +36,14 @@ and Lexington city, VA). The data file records the code and method used in `weat
 
 ## Run it
 
-The website reads only `data_clean/sharkonomics_counties.csv`, which is included. No downloads, accounts or keys are
-needed. With Python 3.14 (3.12 or later should also work):
+The website reads only the data files in this repository, so no downloads, accounts or keys are needed:
+
+- `data_clean/sharkonomics_counties.csv`: the county data (rent, pay, unemployment, jobs and temperature)
+- `data_clean/states.csv`: the state list the two state pickers offer (postal code, name and Census state code)
+- `data_clean/county_boundaries.geojson`: the county shapes for the nationwide map (Census 2025 boundary file at 1:20,000,000)
+- `data_clean/county_boundaries_5m.geojson`: the closer county shapes used when one state is chosen (Census 2025 boundary file at 1:5,000,000)
+
+It also loads the heading font `assets/sharkpixel.ttf`. With Python 3.14 (3.12 or later should also work):
 
     pip install -r requirements.txt
     streamlit run app.py
@@ -71,8 +80,16 @@ The script that first joined the finance pay is not included.
 ## Files
 
 - `app.py`: the website
+- `scripts/design.py`: the look and layout (banner, depth rail, page styles and pixel artwork)
 - `scripts/scoring.py`: the scoring rules; `python scripts/scoring.py` checks them
 - `scripts/chart_data.py`: the numbers behind the charts
 - `scripts/make_charts.py`: saves the chart pictures in `output/charts/` (also needs matplotlib)
 - `scripts/build_site_data.py`: how the rent, job and temperature data were joined by county code (its input files are not in this repository)
-- `data_clean/sharkonomics_counties.csv`: one row per county, the only data the website reads
+- `scripts/build_state_list.py`, `scripts/build_map_data.py` and `scripts/build_map_data_5m.py`: how the state list and the two boundary files were made from the Census Bureau boundary files (their input files are not in this repository)
+- `scripts/build_pixel_font.py`: how `assets/sharkpixel.ttf` was made (needs fontTools)
+- `data_clean/sharkonomics_counties.csv`: one row per county, the county data the website reads
+- `data_clean/states.csv`: one row per state, DC and Puerto Rico, for the state pickers
+- `data_clean/county_boundaries.geojson`: one shape per county, drawn on the nationwide map
+- `data_clean/county_boundaries_5m.geojson`: one shape per county, drawn when one state is chosen
+- `assets/sharkpixel.ttf`: the pixel heading font
+- `output/charts/`: the chart pictures and the numbers behind them
