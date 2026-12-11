@@ -484,7 +484,8 @@ def compare_county(geoid: str) -> None:
 
 def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict,
                          names: dict) -> None:
-    st.header('The Feeding Grounds', anchor='feeding-grounds')
+    with st.container(key='feeding_head'):  # the squid and bubbles are drawn beside the heading, clear of the controls
+        st.header('The Feeding Grounds', anchor='feeding-grounds')
     with st.container(key='state_bar'):  # the same state as in Preferences; the map frames it
         pick, reset = st.columns([4, 1], vertical_alignment='bottom')
         with pick:

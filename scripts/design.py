@@ -123,6 +123,47 @@ SHARK_SMALL = [
 ]
 
 
+SQUID = [  # an original squid, mantle up; # body, f fins, p light spots, e eyes
+    '.....##.....',
+    '....#pp#....',
+    '...######...',
+    '..########..',
+    '.f#p####p#f.',
+    '.ff######ff.',
+    '...######...',
+    '...#e##e#...',
+    '...######...',
+    '..#.#..#.#..',
+    '..#.#..#.#..',
+    '.#..#..#..#.',
+    '.#.#....#.#.',
+    '#..#....#..#',
+]
+BUBBLES = [  # a trail rising from the squid toward the heading; o ring, i dot
+    '.................',
+    '..........ooo....',
+    '.i.......o...o...',
+    '.........o...o...',
+    '..........ooo....',
+    '......oo.........',
+    '......oo.........',
+    '.................',
+    '.......i.....ooo.',
+    '.............o.o.',
+    '..i...........ooo',
+    '.................',
+    '.................',
+    '.................',
+]
+
+
+def _squid_scene() -> str:
+    """Bubbles on the left, the squid on the right: one picture drawn beside The Feeding Grounds heading."""
+    rows = [bubbles + '.' + squid for bubbles, squid in zip(BUBBLES, SQUID)]
+    colors = {'#': '#b69cf0', 'f': '#8a6fd6', 'p': '#e3d6ff', 'e': '#07111f', 'o': '#bdf2ff', 'i': '#bdf2ff'}
+    return _svg(len(rows[0]), len(rows), _cells(rows, colors))
+
+
 def _sonar_shark() -> list:
     """A small shark inside a ring, drawn on a 21 by 21 grid."""
     grid = [['.'] * 21 for _ in range(21)]
@@ -180,7 +221,8 @@ NOTCHED = ('polygon(0 8px, 4px 8px, 4px 4px, 8px 4px, 8px 0, calc(100% - 8px) 0,
 def _style(view: str) -> str:
     top, bottom = WATER[view]
     font = base64.b64encode(FONT.read_bytes()).decode()
-    shrimp = _art(SHRIMP, {'c': CORAL, 'p': '#ffa79d', 'e': '#07111f', 'a': '#ffa79d', 'l': CORAL})
+    squid = _squid_scene()
+    shrimp = _art(SHRIMP,{'c': CORAL, 'p': '#ffa79d', 'e': '#07111f', 'a': '#ffa79d', 'l': CORAL})
     headings = '[data-testid="stHeading"] h2, [data-testid="stHeading"] h3[id^="chart-"]'
     icons = ''.join(
         f'[data-testid="stHeading"] h2#{name} {{ padding-left: 5.6rem !important; background-image: url({art}); '
@@ -219,7 +261,7 @@ def _style(view: str) -> str:
   background: repeating-linear-gradient(0deg, rgba(255,255,255,.04) 0 1px, transparent 1px 4px),
               linear-gradient(180deg, #0f3357, #040b16); }}
 .sk-copy {{ flex: 1; min-width: 0; }}
-.sk-hero .sk-kicker {{ margin: 0 0 .4rem; color: {CORAL}; font: 700 .8rem monospace; letter-spacing: .3em; }}
+.sk-hero .sk-kicker {{ margin: 0 0 .4rem; color: {CORAL}; font: 700 .95rem monospace; letter-spacing: .1em; }}
 .sk-hero h1 {{ margin: 0; padding: 0; line-height: 0; }}
 .sk-hero h1 img {{ width: min(34rem, 100%); }}
 .sk-hero .sk-tag {{ margin: .7rem 0 0; color: #fff; font-size: 1.35rem; font-weight: 600; line-height: 1.3; }}
@@ -283,14 +325,20 @@ def _style(view: str) -> str:
   padding: .45rem .9rem; margin: 0; }}
 .st-key-preset [role="radiogroup"] label:has(input:checked) {{ border-color: {CYAN}; background: #103a52;
   box-shadow: 0 0 10px rgba(34,211,238,.35); }}
+.st-key-feeding_head {{ flex-direction: row !important; flex-wrap: nowrap; align-items: center; justify-content: flex-start;
+  gap: .9rem; }}
+.st-key-feeding_head > [data-testid="stElementContainer"] {{ width: auto; flex: 0 1 auto; min-width: 0; }}
+.st-key-feeding_head::after {{ content: ''; flex: 0 0 auto; width: 9.375rem; height: 4.375rem; pointer-events: none;
+  image-rendering: pixelated; background: url({squid}) no-repeat left center / contain; }}
 .st-key-feeding_box {{ position: relative; border: 1px solid {CYAN}; border-radius: 6px; padding: .6rem;
   background: linear-gradient(90deg, transparent calc(50% - 1px), rgba(34,211,238,.14) 50%, transparent calc(50% + 1px)),
     linear-gradient(0deg, transparent calc(50% - 1px), rgba(34,211,238,.14) 50%, transparent calc(50% + 1px)),
     repeating-radial-gradient(circle at 50% 50%, transparent 0 69px, rgba(34,211,238,.16) 70px 71px),
     radial-gradient(circle at 50% 50%, #0b2942, #040c18 75%); }}
-.st-key-feeding_box::after {{ content: ''; display: none; position: absolute; right: 26px; top: 46%; width: 48px;
+.st-key-feeding_box::after {{ content: ''; display: none; position: absolute; right: 1.1rem; bottom: .6rem; width: 48px;
   height: 30px; pointer-events: none; image-rendering: pixelated; background: url({shrimp}) no-repeat center / contain; }}
-@media (min-width: 1200px) {{ .st-key-feeding_box::after {{ display: block; }} }}
+@media (min-width: 1200px) {{ .st-key-feeding_box {{ padding-bottom: 2.9rem; }}
+  .st-key-feeding_box::after {{ display: block; }} }}  /* the shrimp swims in a strip under the map, never over a county */
 .st-key-open_whatif button, .st-key-open_whatif button:hover, .st-key-open_whatif button:focus,
 .st-key-open_whatif button:active {{ background: {CORAL} !important; border-color: {CORAL} !important;
   color: #0b1220 !important; }}
@@ -314,6 +362,9 @@ def _style(view: str) -> str:
   .sk-top {{ padding: 52px 0 40px; }}
   .sk-hero {{ flex-direction: column; align-items: stretch; padding: .4rem .8rem .6rem; gap: .2rem; }}
   .sk-hero .sk-tag {{ font-size: 1.1rem; margin-top: .5rem; }}
+  .sk-hero .sk-kicker {{ font-size: .85rem; letter-spacing: .04em; }}
+  .st-key-feeding_head {{ gap: .5rem; }}
+  .st-key-feeding_head::after {{ width: 5.625rem; height: 2.625rem; }}
   .sk-shark {{ width: 7rem; align-self: flex-end; margin-top: -.4rem; }}
   .sk-cloud2, .sk-cloud4, .sk-cloud5 {{ display: none; }}
   .sk-cloud1 {{ width: 80px; }}
@@ -342,7 +393,7 @@ def page_header(view: str) -> None:
     sky = ''.join(f'<img class="sk-cloud{i}" src="{cloud}" alt="">' for i in range(1, 6))
     st.html(f'<div class="sk-top{"" if home else " compact"}"><div class="sk-sky">{sky}'
             f'<img class="sk-buoy" src="{buoy}" alt=""><div class="sk-wave"></div></div><div class="sk-hero">'
-            '<div class="sk-copy"><p class="sk-kicker">DIVE INTO COUNTY DATA</p>'
+            '<div class="sk-copy"><p class="sk-kicker">Dive into life after graduation.</p>'
             f'<h1><img src="{_title()}" alt="Sharkonomics"></h1>'
             '<p class="sk-tag">Where should a finance graduate live?</p>'
             f'<p class="sk-desc">{HOME_TEXT}</p></div>'
