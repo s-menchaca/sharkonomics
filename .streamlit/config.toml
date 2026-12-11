@@ -1,0 +1,11 @@
+# Midnight-ocean colors for Sharkonomics. Colors only: no secrets belong in this folder.
+[theme]
+base = "dark"
+primaryColor = "#22d3ee"
+backgroundColor = "#07111f"
+secondaryBackgroundColor = "#0e2038"
+textColor = "#ecf7ff"
+linkColor = "#5ee2f5"
+borderColor = "#1f4a68"
+dataframeHeaderBackgroundColor = "#0e2038"
+baseRadius = "0.35rem"

@@ -12,6 +12,14 @@
 !scripts/make_charts.py
 !scripts/build_site_data.py
 !scripts/build_map_data.py
+!scripts/design.py
+!scripts/build_pixel_font.py
+
+!assets/
+!assets/sharkpixel.ttf
+
+!.streamlit/
+!.streamlit/config.toml
 
 !data_clean/
 !data_clean/sharkonomics_counties.csv

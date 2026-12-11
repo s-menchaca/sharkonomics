@@ -15,7 +15,7 @@ VALUE_WITH_UNIT = {'pay': '${:,.0f} a year (2025)', 'rent': '${:,.0f} a month (2
                    'jobs': '{:,.0f} Finance and Insurance jobs (2025 average)', 'weather': '{:.2f}°F from your target'}
 # One color per factor in both charts: the first five slots of a colorblind-safe categorical palette, in order
 COLORS = {'light': {'pay': '#257de0', 'rent': '#f47230', 'unemp': '#00b894', 'jobs': '#f2a600', 'weather': '#ee7fac'},
-          'dark': {'pay': '#338ced', 'rent': '#e76624', 'unemp': '#00a888', 'jobs': '#d28e05', 'weather': '#e24d8b'}}
+          'dark': {'pay': '#35D8F2', 'rent': '#FF6277', 'unemp': '#F4CA72', 'jobs': '#5CE0BC', 'weather': '#B6A0FF'}}
 SOURCE_NOTE = ('Sources: finance pay, BLS QCEW 2025 annual averages (downloaded 2026-12-10); median gross rent, '
                'U.S. Census Bureau ACS 2020–2024 five-year estimates, table B25064 (downloaded 2026-12-11); unemployment, '
                'BLS LAUS 2023 annual rate via USDA ERS (downloaded 2026-11-12).')

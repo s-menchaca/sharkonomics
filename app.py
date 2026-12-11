@@ -17,6 +17,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import chart_data  # noqa: E402
+import design  # noqa: E402
 import scoring  # noqa: E402
 from chart_data import NAMES, VALUE_FORMAT  # noqa: E402
 
@@ -32,7 +33,7 @@ MAP_SCALE = 21_000_000
 KM_PER_PIXEL = MAP_SCALE * 0.0254 / 96 / 1000
 MAP_MIN_WIDTH = 120  # a tiny state gets this much room; the map inside stays at its own small size
 MAP_COLORS = {'light': ['#0e3d7e', '#1b64be', '#338ced', '#6aabf1', '#9dc8f7', '#cce3fd', '#b0b0b0'],
-              'dark': ['#e3f1ff', '#9dc8f7', '#6aabf1', '#338ced', '#1b64be', '#0e3d7e', '#55555a']}
+              'dark': ['#e3f1ff', '#9dc8f7', '#6aabf1', '#338ced', '#1b64be', '#0e3d7e', '#474d5e']}
 NATIONWIDE = 'Nationwide'
 CUSTOM = 'Custom'
 DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113',  # Benton County, AR and Dallas County, TX
@@ -150,6 +151,7 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
     })
     formats = {FIT: '{:.2f}', **{VALUE_LABEL[f]: VALUE_FORMAT[f] for f in scoring.shown_factors(weights)},
                AVERAGE: '{:.2f}', VALUE_LABEL['weather']: '{:.2f}'}
+    design.swipe_hint()
     st.dataframe(ranking.style.format(formats, na_rep='no data'), hide_index=True, width='stretch', height=560)
     st.caption('Rank 1 is the best fit. The order uses unrounded scores, so two counties can show the same fit and '
                'differ in rank. Finance pay: average annual pay of all private finance and insurance jobs in the '
@@ -162,11 +164,9 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
 
 
 def chart_style() -> tuple:
-    """Factor colors, text color and background color for the visitor's light or dark theme."""
-    mode = 'dark' if st.context.theme.type == 'dark' else 'light'
-    ink, surface = ('#fafafa', '#0e1117') if mode == 'dark' else ('#31333f', '#ffffff')
-    return chart_data.COLORS[mode], ink, surface
-
+    """Factor colors, text color and chart background. The page is always dark (.streamlit/config.toml), so the charts
+    never fall back to light colors, whatever theme the visitor's browser reports."""
+    return chart_data.COLORS['dark'], '#ecf7ff', '#07111f'
 
 def weather_note(weights: dict) -> str:
     """Names the temperature settings under a chart that draws Weather Fit."""
@@ -179,7 +179,7 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
     data = chart_data.top_counties(table, result, weights, state)
     where = f' in {state}' if state else ''
     if data.empty:
-        st.subheader(f'Top counties{where}: where the fit score comes from')
+        st.subheader(f'Top counties{where}: where the fit score comes from', anchor='chart-top')
         st.info('No chart: no county can be ranked with these choices.')
         return
 
@@ -189,12 +189,12 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
     eligible = int((result.eligible & result.in_area).sum())
     heading = (f'Top {count} counties{where}' if eligible > count
                else f"{'Only' if count < 10 else 'All'} {count} ranked {'county' if count == 1 else 'counties'}{where}")
-    st.subheader(f'{heading}: where the fit score comes from')
+    st.subheader(f'{heading}: where the fit score comes from', anchor='chart-top')
 
     used = [f for f, w in weights.items() if w]
     labels = list(counties.label)
     y = alt.Y('label:N', sort=labels, title='County (rank)', axis=alt.Axis(labelLimit=340, labelOverlap=False))
-    scale = alt.Scale(domain=[0, 112])
+    scale = alt.Scale(domain=[0, 122])  # room past 100 for the fit score at the end of each bar
     tips = [alt.Tooltip('county:N', title='County'),
             alt.Tooltip('nationwide_rank:Q', title='Nationwide rank'),
             *([alt.Tooltip('state_rank:Q', title=f'Rank in {state}')] if state else []),
@@ -204,7 +204,7 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
             alt.Tooltip('weight:Q', title='Weight'),
             alt.Tooltip('points:Q', title='Points toward fit', format='.2f'),
             alt.Tooltip('fit:Q', title='Fit score', format='.2f')]
-    bars = alt.Chart(data).mark_bar(stroke=surface, strokeWidth=2).encode(
+    bars = alt.Chart(data).mark_bar(stroke=surface, strokeWidth=1).encode(
         y=y,
         x=alt.X('start:Q', scale=scale, title=['Fit score', '(points out of 100)'],
                 axis=alt.Axis(values=list(range(0, 101, 20)))),
@@ -213,9 +213,10 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
                         scale=alt.Scale(domain=[NAMES[f] for f in used], range=[colors[f] for f in used]),
                         legend=alt.Legend(orient='top', columns=1)),
         tooltip=tips)
-    totals = alt.Chart(counties).mark_text(align='left', dx=5, color=ink).encode(
+    totals = alt.Chart(counties).mark_text(align='left', dx=6, color='#ffffff', fontSize=12, fontWeight='bold').encode(
         y=y, x=alt.X('fit:Q', scale=scale), text=alt.Text('fit:Q', format='.2f'))
-    st.altair_chart((bars + totals).properties(height=34 * count + 150), width='stretch')
+    st.altair_chart((bars + totals).properties(height=34 * count + 150).configure(background=surface, padding=14),
+                    width='stretch')
     st.caption('Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. Same order and ranks '
                f'as the table. Hover a segment for the raw value. {int(result.eligible.sum()):,} of {len(table):,} '
                f'counties have all values needed for these weights. {weather_note(weights)}'
@@ -225,6 +226,7 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
         shown = counties.set_index('position')
         numbers = pd.concat([shown[['label']].rename(columns={'label': 'County (rank)'}),
                              points.add_suffix(' points'), shown[['fit']].rename(columns={'fit': 'Fit score'})], axis=1)
+        design.swipe_hint()
         st.table(numbers.set_index('County (rank)').style.format('{:.2f}'))
 
 
@@ -232,11 +234,11 @@ def show_pair_chart(table: pd.DataFrame, weights: dict, result: pd.DataFrame, pi
     data = chart_data.pair_scores(table, result, weights, picked, names)
     drawn = data.dropna(subset=['factor_score'])
     blank = data[data.factor_score.isna()]
-    colors, ink, _ = chart_style()
+    colors, ink, surface = chart_style()
     first, second = (names[geoid] for geoid in picked)
     factors = list(data.factor_label.unique())
 
-    st.subheader('Factor scores before weighting')
+    st.subheader('Factor scores before weighting', anchor='chart-pair')
     y = alt.Y('factor_label:N', sort=factors, scale=alt.Scale(domain=factors), title='Factor (weight)',
               axis=alt.Axis(labelLimit=260))
     offset = alt.YOffset('county:N', sort=[first, second], scale=alt.Scale(domain=[first, second]))
@@ -255,13 +257,14 @@ def show_pair_chart(table: pd.DataFrame, weights: dict, result: pd.DataFrame, pi
                         legend=alt.Legend(orient='top', columns=1)),
         opacity=alt.Opacity('county:N', title='County', scale=alt.Scale(domain=[first, second], range=[1.0, 0.45]),
                             legend=alt.Legend(orient='bottom', columns=1, symbolFillColor=ink, symbolStrokeColor=ink, labelLimit=280)))
-    layers = [bars, alt.Chart(drawn).mark_text(align='left', dx=5, color=ink).encode(
+    layers = [bars, alt.Chart(drawn).mark_text(align='left', dx=5, color='#ffffff', fontWeight='bold').encode(
         y=y, yOffset=offset, x=x, text=alt.Text('factor_score:Q', format='.2f'))]
     if not blank.empty:
         notes = blank.assign(note=blank.county + ': no data')
         layers.append(alt.Chart(notes).mark_text(align='left', dx=4, fontStyle='italic', color=ink).encode(
             y=y, yOffset=offset, x=alt.value(0), text='note:N'))
-    st.altair_chart(alt.layer(*layers).properties(height=max(480, 120 * len(factors))), width='stretch')
+    st.altair_chart(alt.layer(*layers).properties(height=max(480, 120 * len(factors)))
+                    .configure(background=surface, padding=14), width='stretch')
     no_fit = ' Every weight is 0, so there is no overall fit score or rank.' if not any(weights.values()) else ''
     st.caption(f'In each pair the top, solid bar is {first} and the faded bar is {second}. Higher is better on every '
                f'factor. {len(drawn)} of {len(data)} values are available; a missing value has no bar. Raw values and '
@@ -349,6 +352,7 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
         else:
             status.append('not ranked: missing ' + ', '.join(NAMES[f].lower() for f in s.missing.split(', ')))
     add('Eligibility', status)
+    design.swipe_hint()
     st.table(pd.DataFrame(rows, columns=['Measure', *heading, 'Better on this']).set_index('Measure'))
 
     for c, name in zip(county, heading):
@@ -458,8 +462,8 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
         features.append(feature)
     features.sort(key=lambda feature: feature['picked'])  # drawn last, so its outline is on top
 
-    mode = 'dark' if st.context.theme.type == 'dark' else 'light'
-    _, ink, surface = chart_style()
+    mode = 'dark'  # see chart_style
+    surface = chart_style()[2]
     labels = [label for _, label in MAP_CLASSES] + [UNRANKED]
     swatch = '<span style="display:inline-block;width:0.8em;height:0.8em;margin-right:0.35em;background:{}"></span>'
     st.markdown('**Fit score (0–100):** ' + ' '.join(f'<span style="white-space:nowrap;margin-right:0.9em">{swatch.format(color)}{label}</span>'
@@ -474,12 +478,13 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
     width, height, scale, translate, longest = map_view([boxes[g] for g in in_view.GEOID], km_per_unit / insets.get(state, 1))
     chart = (alt.Chart(data).mark_geoshape()
              .encode(color=alt.Color('level:N', scale=alt.Scale(domain=labels, range=MAP_COLORS[mode]), legend=None),
-                     stroke=alt.condition('datum.picked', alt.value(ink), alt.value(surface)),
+                     stroke=alt.condition('datum.picked', alt.value(design.CORAL), alt.value(surface)),
                      strokeWidth=alt.condition('datum.picked', alt.value(3), alt.value(0.6 if state else 0.15)),
                      tooltip=tips)
              .project(type='identity', reflectY=True, scale={'expr': scale}, translate={'expr': translate})
              .add_params(alt.param(name='height', expr=height),
-                         alt.selection_point(name='county', fields=['GEOID'], on='click', empty=False)))
+                         alt.selection_point(name='county', fields=['GEOID'], on='click', empty=False))
+             .configure(background='transparent'))
     key = f"feeding_map_{st.session_state.get('map_clicks', 0)}"
     # a fixed width, shrinking on narrow screens, and no full-screen button: either could enlarge the map past its scale
     st.html('<style>.st-key-feeding_box [data-testid="stElementToolbar"] {display: none}</style>')
@@ -488,6 +493,7 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
     if longest < 40:
         st.caption(f'At the allowed scale, {state} is drawn very small. Use the search box below to pick a county.')
 
+    chooser = st.container()  # the search box and county card sit right under the map; filled in below
     gray = in_view[~in_view.eligible]
     if len(gray) and not summary['message']:
         parts = []
@@ -503,6 +509,14 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
                f'insets and Alaska is shrunk. Drawn no larger than 1:{MAP_SCALE:,}, within the 1:20,000,000 limit Census sets '
                f'for this file, so small counties are small: use the search box. {chart_data.source_note(weights)}')
 
+    with chooser:
+        show_county_card(table, weights, state, result, summary, names)
+
+
+def show_county_card(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict,
+                     names: dict) -> None:
+    """The county search box and, once a county is picked, its card with the two hand-offs."""
+    ranked_total = summary['ranked_nationwide']
     geoid = st.selectbox('Find a county', sorted(names, key=names.get), index=None, format_func=names.get,
                          key='map_county', placeholder='Type a county name')
     if geoid is None:
@@ -521,7 +535,7 @@ def show_feeding_grounds(table: pd.DataFrame, weights: dict, state, result: pd.D
         if not row.in_area:
             st.caption(f'It is outside your {state} filter, so it is not drawn on the map.')
         left, right = st.columns(2)
-        left.button('Open in What If?', on_click=open_in_what_if, args=(geoid,), width='stretch')
+        left.button('Open in What If?', key='open_whatif', on_click=open_in_what_if, args=(geoid,), width='stretch')
         right.button('Compare this county', on_click=compare_county, args=(geoid,), width='stretch')
         sent = st.session_state.pop('map_sent', None)
         if sent:
@@ -569,6 +583,7 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
         st.session_state.whatif_basis = basis
         reset_what_if()
 
+    board = st.container()  # before-and-after ranks come first; filled in once the trial is scored
     left, right = st.columns(2)
     with left.container(border=True):
         st.markdown('**Current choices**')
@@ -623,6 +638,20 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
                     'if it has data for every factor with an importance above 0. The two ranks are positions in '
                     'different groups, so no rank movement is shown.')
 
+    tiles = []
+    for where, pool, column in scopes:
+        ranks = [f'#{int(s["row"][column]):,}' if s['row'].eligible else 'not ranked' for s in (now, trial)]
+        moved, way = '', 'flat'
+        if now[pool] != trial[pool]:
+            moved = 'different counties ranked, so no movement is shown'
+        elif both_ranked:
+            moved = movement(now['row'][column], trial['row'][column])
+            way = {'u': 'up', 'd': 'down'}.get(moved[0], 'flat')
+        title = 'Nationwide rank' if pool == 'nationwide' else f'Rank in {state}'
+        tiles.append((f'{name}: {title}', *ranks, moved, way))
+    with board:
+        design.rank_board(tiles)
+
     rows = []
 
     def add(measure: str, cells: list, change: str = '') -> None:
@@ -669,6 +698,7 @@ def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, st
         add(title, [NOT_AVAILABLE if pd.isna(v) else f'{v:.2f}°F' for v in values],
             change(values, not any(pd.isna(v) for v in values)))
 
+    design.swipe_hint()
     st.table(pd.DataFrame(rows, columns=['Measure', *sides, 'Change']).set_index('Measure'))
     st.caption(f'Results for {name}. Points are importance × factor score ÷ the sum of the importances, and add up to '
                'the fit score apart from rounding. Changing a weight, the temperature or the month at the top of the page '
@@ -712,6 +742,7 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
     st.header('How This Works')
 
     st.subheader('Data sources')
+    design.swipe_hint()
     st.table(pd.DataFrame(
         [['Finance pay', 'U.S. Bureau of Labor Statistics (BLS), Quarterly Census of Employment and Wages (QCEW), annual '
           'averages, private Finance and Insurance', '2025', 'Average pay, US dollars a year', 'Higher', '2026-12-10'],
@@ -808,6 +839,7 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
                      str(chase[factor]), f'{chase[factor] * score:.2f}'])
         parts.append(f'{chase[factor]} × {score:.2f}')
         total += chase[factor] * score
+    design.swipe_hint()
     st.table(pd.DataFrame(rows, columns=['Factor', 'Value', 'Counties', 'Score', 'Weight', 'Weight × score'])
              .set_index('Factor'))
     st.markdown(f"{' + '.join(parts)} = {total:.2f}, and {total:.2f} ÷ {sum(chase.values())} = "
@@ -871,40 +903,45 @@ for key, geoid in DEFAULT_COUNTIES.items():
 st.session_state.setdefault('weather_target', scoring.DEFAULT_TARGET)
 st.session_state.setdefault('weather_month', scoring.DEFAULT_MONTH)
 
-st.title('Sharkonomics')
-st.subheader('Where should a finance graduate live?')
+design.page_header()
 
-st.header('What matters most to you?')
-st.radio('Preset', [*scoring.PRESETS, CUSTOM], key='preset', on_change=apply_preset, horizontal=True)
-st.markdown(f'Active preset: **{st.session_state.preset}**. The sliders show its weights, from 0 (not used) to 5. '
-            'Move any of them to make your own.')
-weights = {}
-for column, factor in zip(st.columns(len(scoring.FACTORS)), scoring.FACTORS):
-    weights[factor] = column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}',
-                                    on_change=mark_custom, help=SLIDER_HELP[factor])
+with st.container(key='zone_teal'):  # each zone is one depth of water, styled in scripts/design.py
+    st.header('What matters most to you?', anchor='preferences')
+    st.radio('Preset', [*scoring.PRESETS, CUSTOM], key='preset', on_change=apply_preset, horizontal=True)
+    st.markdown(f'Active preset: **{st.session_state.preset}**. The sliders show its weights, from 0 (not used) to 5. '
+                'Move any of them to make your own.')
+    weights = {}
+    for column, factor in zip(st.columns(len(scoring.FACTORS)), scoring.FACTORS):
+        weights[factor] = column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}',
+                                        on_change=mark_custom, help=SLIDER_HELP[factor])
 
-with st.container(border=True):
-    st.markdown('**Weather Fit**: your ideal temperature. Raise **Weather Fit importance** above to let it affect the '
-                'ranking.')
-    target = st.slider('Target average temperature (°F)', *scoring.TARGET_RANGE, key='weather_target')
-    month = st.select_slider('Month', options=list(range(1, 13)), format_func=lambda m: scoring.MONTHS[m - 1],
-                             key='weather_month')
-table = scoring.with_weather(table, target, month)
-VALUE_LABEL['weather'] = f'Degrees from {target}°F'
-AVERAGE = f'{scoring.MONTHS[month - 1]} average, 2016–2025 (°F)'
+    with st.container(border=True, key='weather_box'):
+        st.markdown('**Weather Fit**: your ideal temperature. Raise **Weather Fit importance** above to let it affect the '
+                    'ranking.')
+        target = st.slider('Target average temperature (°F)', *scoring.TARGET_RANGE, key='weather_target')
+        month = st.select_slider('Month', options=list(range(1, 13)), format_func=lambda m: scoring.MONTHS[m - 1],
+                                 key='weather_month')
+    table = scoring.with_weather(table, target, month)
+    VALUE_LABEL['weather'] = f'Degrees from {target}°F'
+    AVERAGE = f'{scoring.MONTHS[month - 1]} average, 2016–2025 (°F)'
 
-choice = st.selectbox('State', [NATIONWIDE, *sorted(table.USPS.unique())], key='state')
-state = None if choice == NATIONWIDE else choice
+    choice = st.selectbox('State', [NATIONWIDE, *sorted(table.USPS.unique())], key='state')
+    state = None if choice == NATIONWIDE else choice
 
-total = sum(weights.values())
-if total:
-    st.markdown('**Weights in use:** ' + ' · '.join(
-        f'{NAMES[f]} {w} ({w / total:.1%})' if w else f'{NAMES[f]} 0 (not used)' for f, w in weights.items()))
+    total = sum(weights.values())
+    if total:
+        st.markdown('**Weights in use:** ' + ' · '.join(
+            f'{NAMES[f]} {w} ({w / total:.1%})' if w else f'{NAMES[f]} 0 (not used)' for f, w in weights.items()))
 
-result, summary = scoring.rank_counties(table, weights, state)
-show_ranking(table, weights, state, result, summary)
-show_top_chart(table, weights, state, result)
-show_feeding_grounds(table, weights, state, result, summary, county_names)
-show_comparison(table, weights, state, result, county_names)
-show_what_if(table, weights, target, month, state, county_names)
-show_methodology(table, weights)
+    result, summary = scoring.rank_counties(table, weights, state)
+    st.header('Rankings', anchor='rankings')
+    show_ranking(table, weights, state, result, summary)
+    show_top_chart(table, weights, state, result)
+with st.container(key='zone_grounds'):
+    show_feeding_grounds(table, weights, state, result, summary, county_names)
+with st.container(key='zone_compare'):
+    show_comparison(table, weights, state, result, county_names)
+with st.container(key='zone_whatif'):
+    show_what_if(table, weights, target, month, state, county_names)
+with st.container(key='zone_how'):
+    show_methodology(table, weights)
