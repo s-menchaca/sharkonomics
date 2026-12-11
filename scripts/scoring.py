@@ -1,6 +1,7 @@
 """Sharkonomics scoring rules (FINN 43203 capstone: Where should a finance graduate live?)
 
-Rules approved 2026-12-10; the rent measure changed to Census median gross rent on 2026-12-11.
+Rules approved 2026-12-10; the rent measure changed to Census median gross rent on 2026-12-11, and the optional
+Market Size factor (weight 0 unless the visitor raises it) was added the same day.
 Change these rules only with the project owner's approval.
 
 DATA
@@ -8,6 +9,9 @@ DATA
     pay    finance_pay_2025             average annual pay, private Finance and Insurance, 2025   higher is better
     rent   median_gross_rent_2020_2024  median gross rent a month, ACS 2020-2024, B25064      lower is better
     unemp  Unemployment_rate_2023       unemployment rate, 2023, percent                          lower is better
+    jobs   finance_insurance_jobs_2025  private Finance and Insurance jobs, 2025 annual average   higher is better
+  jobs is Market Size: existing filled jobs at employers in that industry, not job openings. It is optional, starts at
+  weight 0 in both presets, and is scored by the same rule as the other factors.
 
 FACTOR SCORES (0 to 100)
   score = 100 x (counties in the pool with the same value as this county or a worse one) / (pool size)
@@ -50,9 +54,11 @@ import pandas as pd
 TABLE = Path(__file__).resolve().parent.parent / 'data_clean' / 'sharkonomics_counties.csv'
 FACTORS = {'pay': ('finance_pay_2025', 'higher'),
            'rent': ('median_gross_rent_2020_2024', 'lower'),
-           'unemp': ('Unemployment_rate_2023', 'lower')}
-PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1},
-           'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1}}
+           'unemp': ('Unemployment_rate_2023', 'lower'),
+           'jobs': ('finance_insurance_jobs_2025', 'higher')}
+OPTIONAL = ('jobs',)  # left out of charts and score rows until its weight is above 0
+PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1, 'jobs': 0},
+           'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1, 'jobs': 0}}
 NO_FACTOR_MESSAGE = 'Choose at least one factor.'
 
 
@@ -65,6 +71,11 @@ def load_counties(path=TABLE) -> pd.DataFrame:
         raise ValueError('unemployment rates are expected to have one decimal')
     table['Unemployment_rate_2023'] = rate.round(1)  # removes floating-point noise so equal rates tie
     return table
+
+
+def shown_factors(weights: dict) -> list:
+    """Factors to display: every core factor, plus an optional one only when its weight is above 0."""
+    return [f for f in FACTORS if f not in OPTIONAL or weights[f]]
 
 
 def factor_counts(table: pd.DataFrame):
@@ -142,9 +153,9 @@ def run_checks() -> int:
     counts, sizes = factor_counts(table)
 
     # pools, factor scores and ties
-    check('pool sizes', {'pay': 2541, 'rent': 3215, 'unemp': 3212}, sizes)
-    for geoid, raw, count, score in (('05007', (96387, 1277, 2.4), (2123, 448, 2882), ('83.5', '13.9', '89.7')),
-                                     ('48113', (154147, 1565, 3.8), (2476, 210, 1239), ('97.4', '6.5', '38.6'))):
+    check('pool sizes', {'pay': 2541, 'rent': 3215, 'unemp': 3212, 'jobs': 2541}, sizes)
+    for geoid, raw, count, score in (('05007', (96387, 1277, 2.4), (2123, 448, 2882, 2276), ('83.5', '13.9', '89.7', '89.6')),
+                                     ('48113', (154147, 1565, 3.8), (2476, 210, 1239, 2537), ('97.4', '6.5', '38.6', '99.8'))):
         i = table.index[table.GEOID == geoid][0]
         check(f'{geoid} raw values', raw, (round(table.finance_pay_2025[i]), round(table.median_gross_rent_2020_2024[i]),
                                           float(table.Unemployment_rate_2023[i])))
@@ -167,8 +178,8 @@ def run_checks() -> int:
                     f'best value held by {int((values == best).sum())}; largest tie {int(shared.max())} counties at {shared.idxmax():,.1f}')
 
     # presets, nationwide
-    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8'))},
-                'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8'))}}
+    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2', '0.0')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8', '0.0'))},
+                'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2', '0.0')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8', '0.0'))}}
     results = {}
     for preset, weights in PRESETS.items():
         result, summary = rank_counties(table, weights)
@@ -182,7 +193,7 @@ def run_checks() -> int:
         gap = (result.loc[e, [f'contribution_{f}' for f in FACTORS]].sum(axis=1) - result.fit[e]).abs().max()
         check(f'{preset} contributions add to the fit', True, bool(gap < 1e-9))
         check(f'{preset} unranked counties have no fit or rank', 0, int(result.loc[~e, ['fit', 'national_rank', 'area_rank']].notna().sum().sum()))
-        exact = {i: sum(Fraction(weights[f] * int(counts[f][i]), sizes[f]) for f in FACTORS) for i in result.index[e]}
+        exact = {i: sum(Fraction(weights[f] * int(counts[f][i]), sizes[f]) for f in FACTORS if weights[f]) for i in result.index[e]}
         order = sorted(exact.values(), reverse=True)
         first = {}
         for position, value in enumerate(order, start=1):
@@ -206,36 +217,52 @@ def run_checks() -> int:
           sorted(set(table.USPS) - set(results['Chase the Bag'].USPS[results['Chase the Bag'].eligible])))
 
     # zero weights and missing values
-    pools = {('pay',): 2541, ('rent',): 3215, ('unemp',): 3212, ('pay', 'rent'): 2541, ('pay', 'unemp'): 2534,
-             ('rent', 'unemp'): 3205, ('pay', 'rent', 'unemp'): 2534}
-    for size in (1, 2, 3):
+    pools = {('pay',): 2541, ('rent',): 3215, ('unemp',): 3212, ('jobs',): 2541, ('pay', 'rent'): 2541,
+             ('pay', 'unemp'): 2534, ('pay', 'jobs'): 2541, ('rent', 'unemp'): 3205, ('rent', 'jobs'): 2541,
+             ('unemp', 'jobs'): 2534, ('pay', 'rent', 'unemp'): 2534, ('pay', 'rent', 'jobs'): 2541,
+             ('pay', 'unemp', 'jobs'): 2534, ('rent', 'unemp', 'jobs'): 2534, ('pay', 'rent', 'unemp', 'jobs'): 2534}
+    for size in (1, 2, 3, 4):
         for combo in combinations(FACTORS, size):
             _, summary = rank_counties(table, {f: 1 if f in combo else 0 for f in FACTORS})
             check(f'pool with {"+".join(combo)}', (pools[combo], 3222 - pools[combo]),
                   (summary['ranked_nationwide'], summary['missing_in_area']))
-    off, summary = rank_counties(table, {'pay': 5, 'rent': 0, 'unemp': 1})
+    off, summary = rank_counties(table, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0})
     check('rent off pool', 2534, summary['ranked_nationwide'])
     for geoid, fit, rank in (('48113', '87.6', 168), ('05007', '84.6', 268)):
         check(f'rent off {geoid} fit, rank', (fit, rank), (one(row(off, geoid).fit), int(row(off, geoid).national_rank)))
     check('zero-weight factor contributes nothing', 0.0, float(off.contribution_rent[off.eligible].abs().max()))
     no_rent = table.assign(median_gross_rent_2020_2024=np.nan)
-    again, _ = rank_counties(no_rent, {'pay': 5, 'rent': 0, 'unemp': 1})
+    again, _ = rank_counties(no_rent, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0})
     check('blanking a zero-weight column changes no fit or rank', True,
           again[['fit', 'national_rank']].equals(off[['fit', 'national_rank']]))
     dc_on, _ = rank_counties(table, PRESETS['Chase the Bag'])
-    dc_off, _ = rank_counties(table, {'pay': 0, 'rent': 2, 'unemp': 1})
+    dc_off, _ = rank_counties(table, {'pay': 0, 'rent': 2, 'unemp': 1, 'jobs': 0})
     check('DC with pay weighted: left out for', (False, 'pay'), (bool(row(dc_on, '11001').eligible), row(dc_on, '11001').missing))
     check('DC with pay at zero: ranked', True, bool(row(dc_off, '11001').eligible))
-    none, summary = rank_counties(table, {'pay': 0, 'rent': 0, 'unemp': 0}, state='TX')
+    none, summary = rank_counties(table, {'pay': 0, 'rent': 0, 'unemp': 0, 'jobs': 0}, state='TX')
     check('all weights zero: message', NO_FACTOR_MESSAGE, summary['message'])
     check('all weights zero: nothing ranked or counted as missing', (0, 0, 0),
           (summary['ranked_nationwide'], summary['missing_in_area'], int(none[['fit', 'national_rank', 'area_rank']].notna().sum().sum())))
-    for bad in ({'pay': 6, 'rent': 0, 'unemp': 0}, {'pay': -1, 'rent': 1, 'unemp': 1}, {'pay': 2.5, 'rent': 1, 'unemp': 1}, {'pay': 1}):
+    for bad in ({'pay': 6, 'rent': 0, 'unemp': 0, 'jobs': 0}, {'pay': -1, 'rent': 1, 'unemp': 1, 'jobs': 0},
+                {'pay': 2.5, 'rent': 1, 'unemp': 1, 'jobs': 0}, {'pay': 1, 'rent': 1, 'unemp': 1}):
         try:
             rank_counties(table, bad)
             check(f'weights {bad} rejected', True, False)
         except ValueError:
             check(f'weights {bad} rejected', True, True)
+
+    # Market Size: expected values were computed separately from the raw files
+    check('finance jobs for Benton, Dallas, Cottle', (3056, 113300, 17),
+          tuple(int(table.finance_insurance_jobs_2025[table.GEOID == g].iat[0]) for g in ('05007', '48113', '48101')))
+    for preset, examples in (('Chase the Bag', {'05007': ('73.1', 229), '48113': ('76.2', 112), '48101': ('62.4', 648)}),
+                             ('Save on Rent', {'05007': ('54.1', 674), '48113': ('51.4', 972), '48101': ('67.9', 25)})):
+        result, summary = rank_counties(table, {**PRESETS[preset], 'jobs': 3})
+        check(f'{preset} with Market Size 3 ranked', 2534, summary['ranked_nationwide'])
+        for geoid, (fit, rank) in examples.items():
+            r = row(result, geoid)
+            check(f'{preset} Market Size 3 {geoid} fit, rank', (fit, rank), (one(r.fit), int(r.national_rank)))
+    check('optional factor shown only when weighted', (['pay', 'rent', 'unemp'], ['pay', 'rent', 'unemp', 'jobs']),
+          (shown_factors(PRESETS['Chase the Bag']), shown_factors({**PRESETS['Chase the Bag'], 'jobs': 1})))
 
     print(f'checks passed: {passed} | differences: {len(failures)}')
     for line in failures:

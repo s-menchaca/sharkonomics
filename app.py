@@ -24,12 +24,15 @@ CUSTOM = 'Custom'
 DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113'}  # Benton County, AR and Dallas County, TX
 SLIDER_HELP = {'pay': 'Higher average pay in private finance and insurance jobs scores better.',
                'rent': 'A lower median gross rent (rent plus utilities) scores better.',
-               'unemp': 'A lower unemployment rate scores better.'}
+               'unemp': 'A lower unemployment rate scores better.',
+               'jobs': 'More existing private Finance and Insurance jobs in the county scores better. These are filled '
+                       'jobs, not job openings. Starts at 0 (not used).'}
 PAY = 'Finance pay 2025 ($ a year)'
 RENT = 'Median gross rent 2020–2024 ($ a month)'
 UNEMP = 'Unemployment 2023 (%)'
+JOBS = 'Finance and Insurance jobs (2025 average)'
 FIT = 'Fit score (0–100)'
-VALUE_LABEL = {'pay': PAY, 'rent': RENT, 'unemp': UNEMP}
+VALUE_LABEL = {'pay': PAY, 'rent': RENT, 'unemp': UNEMP, 'jobs': JOBS}
 NOT_AVAILABLE = 'not available'
 
 st.set_page_config(page_title='Sharkonomics', layout='wide')
@@ -51,7 +54,7 @@ def mark_custom() -> None:
 
 
 def missing_reason(county: pd.Series, factor: str) -> str:
-    if factor == 'pay':
+    if factor in ('pay', 'jobs'):
         return 'suppressed by BLS' if county.finance_pay_status == 'suppressed' else 'BLS has no row for this county'
     if factor == 'rent':
         return 'the Census Bureau could not compute a median for this county'
@@ -67,7 +70,7 @@ def why_nothing_ranks(table: pd.DataFrame, state: str, active: list) -> list:
         if not blank.any():
             continue
         detail = ''
-        if factor == 'pay':
+        if factor in ('pay', 'jobs'):
             status = rows.finance_pay_status[blank].value_counts()
             detail = ' (' + ', '.join(f'{count} {"suppressed by BLS" if name == "suppressed" else "with no BLS row"}'
                                       for name, count in status.items()) + ')'
@@ -106,16 +109,19 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
         'State': shown.USPS,
         FIT: shown.fit,
         PAY: values.finance_pay_2025,
+        **({JOBS: values.finance_insurance_jobs_2025} if weights['jobs'] else {}),
         RENT: values.median_gross_rent_2020_2024,
         UNEMP: values.Unemployment_rate_2023,
     })
-    formats = {FIT: '{:.2f}', **{VALUE_LABEL[f]: VALUE_FORMAT[f] for f in scoring.FACTORS}}
+    formats = {FIT: '{:.2f}', **{VALUE_LABEL[f]: VALUE_FORMAT[f] for f in scoring.shown_factors(weights)}}
     st.dataframe(ranking.style.format(formats, na_rep='no data'), hide_index=True, width='stretch', height=560)
     st.caption('Rank 1 is the best fit. The order uses unrounded scores, so two counties can show the same fit and '
                'differ in rank. Finance pay: average annual pay of all private finance and insurance jobs in the '
                'county, 2025 (BLS QCEW), not an entry-level salary. Rent: median gross rent a month (rent plus utilities), 2020–2024 '
                'five-year estimate (U.S. Census Bureau ACS). '
-               'Unemployment: annual rate, 2023 (BLS, from USDA Economic Research Service).')
+               'Unemployment: annual rate, 2023 (BLS, from USDA Economic Research Service).'
+               + (' Finance and Insurance jobs: existing jobs at employers in that industry, 2025 average (BLS QCEW), not '
+                  'job openings.' if weights['jobs'] else ''))
 
 
 def chart_style() -> tuple:
@@ -168,7 +174,7 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
     st.altair_chart((bars + totals).properties(height=34 * count + 150), width='stretch')
     st.caption('Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. Same order and ranks '
                f'as the table. Hover a segment for the raw value. {int(result.eligible.sum()):,} of {len(table):,} '
-               f'counties have all values needed for these weights. {chart_data.SOURCE_NOTE}')
+               f'counties have all values needed for these weights. {chart_data.source_note(weights)}')
     with st.expander('Numbers behind this chart'):
         points = data.pivot(index='position', columns='factor', values='points')[[NAMES[f] for f in used]]
         shown = counties.set_index('position')
@@ -199,8 +205,8 @@ def show_pair_chart(table: pd.DataFrame, weights: dict, result: pd.DataFrame, pi
     bars = alt.Chart(drawn).mark_bar().encode(
         y=y, yOffset=offset, x=x, tooltip=tips,
         color=alt.Color('factor:N', title='Factor',
-                        scale=alt.Scale(domain=[NAMES[f] for f in scoring.FACTORS],
-                                        range=[colors[f] for f in scoring.FACTORS]),
+                        scale=alt.Scale(domain=[NAMES[f] for f in scoring.shown_factors(weights)],
+                                        range=[colors[f] for f in scoring.shown_factors(weights)]),
                         legend=alt.Legend(orient='top', columns=1)),
         opacity=alt.Opacity('county:N', title='County', scale=alt.Scale(domain=[first, second], range=[1.0, 0.45]),
                             legend=alt.Legend(orient='bottom', columns=1, symbolFillColor=ink, symbolStrokeColor=ink, labelLimit=280)))
@@ -214,7 +220,7 @@ def show_pair_chart(table: pd.DataFrame, weights: dict, result: pd.DataFrame, pi
     no_fit = ' Every weight is 0, so there is no overall fit score or rank.' if not any(weights.values()) else ''
     st.caption(f'In each pair the top, solid bar is {first} and the faded bar is {second}. Higher is better on every '
                f'factor. {len(drawn)} of {len(data)} values are available; a missing value has no bar. Raw values and '
-               f'units are in the table above and in the hover details.{no_fit} {chart_data.SOURCE_NOTE}')
+               f'units are in the table above and in the hover details.{no_fit} {chart_data.source_note(weights)}')
 
 
 def better_on(factor: str, values: list, names: list) -> str:
@@ -255,15 +261,25 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
 
     if state:
         add('State filter', [f'in {state}' if s.in_area else f'outside your {state} filter' for s in scored])
-    for factor, (column, _) in scoring.FACTORS.items():
-        values = [c[column] for c in county]
+    def add_value(factor: str) -> None:
+        values = [c[scoring.FACTORS[factor][0]] for c in county]
         add(VALUE_LABEL[factor], [NOT_AVAILABLE if pd.isna(v) else VALUE_FORMAT[factor].format(v) for v in values],
             better_on(factor, values, heading))
+
+    def add_scores(factor: str) -> None:
         add(f'{NAMES[factor]} score (0–100)',
             [NOT_AVAILABLE if pd.isna(s[f'score_{factor}']) else f"{s[f'score_{factor}']:.2f}" for s in scored])
         add(f'{NAMES[factor]} points toward fit (weight {weights[factor]})',
             [NOT_AVAILABLE if pd.isna(s[f'contribution_{factor}']) else f"{s[f'contribution_{factor}']:.2f}"
              for s in scored])
+
+    for factor in [f for f in scoring.FACTORS if f not in scoring.OPTIONAL]:
+        add_value(factor)
+        if factor == 'pay':
+            add_value('jobs')
+        add_scores(factor)
+        if factor == 'pay' and weights['jobs']:
+            add_scores('jobs')
 
     both_ranked = all(s.eligible for s in scored)
     leader = 'cannot compare'
@@ -289,11 +305,13 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
             if pd.isna(c[column]):
                 effect = (f'Its weight is {weights[factor]}, so this county has no fit score or rank.' if weights[factor]
                           else 'Its weight is 0, so this does not affect eligibility.')
-                st.info(f'{name}: {NAMES[factor].lower()} is not available ({missing_reason(c, factor)}). {effect}')
+                what = 'finance job count' if factor == 'jobs' else NAMES[factor].lower()
+                st.info(f'{name}: {what} is not available ({missing_reason(c, factor)}). {effect}')
     st.caption('Points are weight × factor score ÷ sum of weights and add up to the fit score, apart from rounding. '
                'Finance pay is the 2025 average for all private finance and insurance jobs in the county (BLS QCEW). '
                'Rent is the median gross rent a month, 2020–2024 (U.S. Census Bureau ACS). Unemployment is the 2023 annual rate '
-               '(BLS, from USDA Economic Research Service).')
+               '(BLS, from USDA Economic Research Service). Finance and Insurance jobs is existing employment at employers in that '
+               'industry, 2025 annual average (BLS QCEW), not job openings.')
     show_pair_chart(table, weights, result, picked, names)
 
 
@@ -310,13 +328,18 @@ def look_alike(result: pd.DataFrame) -> str:
             f'(#{int(b.national_rank):,}) both show {a.fit:.2f}.')
 
 
-def show_methodology(table: pd.DataFrame) -> None:
+def show_methodology(table: pd.DataFrame, weights: dict) -> None:
     """How This Works. Every count, score and fit below is computed with scripts/scoring.py."""
     counts, sizes = scoring.factor_counts(table)
-    chase = scoring.PRESETS['Chase the Bag']
+    shown, size = scoring.shown_factors(weights), weights['jobs']
+    chase = {**scoring.PRESETS['Chase the Bag'], 'jobs': size}  # the worked example follows the Market Size slider
     example, _ = scoring.rank_counties(table, chase)
-    _, all_three = scoring.rank_counties(table, {factor: 1 for factor in scoring.FACTORS})
+    base_example, _ = scoring.rank_counties(table, scoring.PRESETS['Chase the Bag'])
+    _, all_active = scoring.rank_counties(table, {factor: int(factor in shown) for factor in scoring.FACTORS})
     dallas = table.index[table.GEOID == '48113'][0]
+    benton = table.index[table.GEOID == '05007'][0]
+    job_ratio = table.finance_insurance_jobs_2025[dallas] / table.finance_insurance_jobs_2025[benton]
+    job_gap = 100 * (counts['jobs'][dallas] - counts['jobs'][benton]) / sizes['jobs']
     blanks = {factor: int(table[column].isna().sum()) for factor, (column, _) in scoring.FACTORS.items()}
     pay_status = table.finance_pay_status.value_counts()
     rates = table.Unemployment_rate_2023.value_counts()
@@ -327,13 +350,15 @@ def show_methodology(table: pd.DataFrame) -> None:
     st.table(pd.DataFrame(
         [['Finance pay', 'U.S. Bureau of Labor Statistics (BLS), Quarterly Census of Employment and Wages (QCEW), annual '
           'averages, private Finance and Insurance', '2025', 'Average pay, US dollars a year', 'Higher', '2026-12-10'],
+         ['Market Size (optional)', 'BLS QCEW annual averages, private Finance and Insurance (same file as finance pay)',
+          '2025', 'Finance and Insurance jobs, annual average of monthly employment', 'Higher', '2026-12-10'],
          ['Median gross rent', 'U.S. Census Bureau, American Community Survey (ACS) five-year estimates, table B25064',
           '2020–2024', 'Median rent plus utilities, US dollars a month', 'Lower', '2026-12-11'],
          ['Unemployment', 'BLS Local Area Unemployment Statistics (LAUS), as published by the USDA Economic Research '
           'Service', '2023 annual', 'Percent of the civilian labor force', 'Lower', '2026-11-12']],
         columns=['Factor', 'Publisher and dataset', 'Data period', 'Units', 'Better when', 'Downloaded']).set_index('Factor'))
     st.markdown(
-        '- Finance pay: [QCEW data files](https://www.bls.gov/cew/downloadable-data-files.htm), '
+        '- Finance pay and job counts: [QCEW data files](https://www.bls.gov/cew/downloadable-data-files.htm), '
         '[field definitions](https://www.bls.gov/cew/about-data/downloadable-file-layouts/annual/naics-based-annual-layout.htm), '
         '[what QCEW counts](https://www.bls.gov/opub/hom/cew/concepts.htm), '
         '[why some values are withheld](https://www.bls.gov/cew/questions-and-answers.htm)\n'
@@ -348,29 +373,39 @@ def show_methodology(table: pd.DataFrame) -> None:
     st.markdown(
         'Finance pay is the average annual pay of private Finance and Insurance jobs **located in the county**. It covers '
         'workers at all experience levels, full and part time, so it is **not an entry-level salary**.')
+    st.markdown(
+        '**Finance and Insurance jobs** counts existing employment at employers in that industry, located in the county: '
+        'filled jobs, full or part time, averaged over 2025. It is **not job openings**. It includes non-finance roles at '
+        'those employers and leaves out finance roles at other employers. Compare Counties always shows the count. The '
+        '**Market Size** slider starts at 0; turn it up to let the count affect the ranking.')
 
     st.subheader('Your weights and the fit score')
     presets = ' and '.join(f"**{name}** sets pay {w['pay']}, rent {w['rent']}, unemployment {w['unemp']}"
                            for name, w in scoring.PRESETS.items())
+    jobs_line = f"- Market Size: counties with that many jobs or fewer, out of the {sizes['jobs']:,} with a job count.\n"
+    formula = ' + '.join(f'{name} weight × {name} score' for name in
+                         [{'pay': 'pay', 'rent': 'rent', 'unemp': 'unemployment', 'jobs': 'market size'}[f] for f in shown])
     st.markdown(
         'Each slider says how much a factor matters, from 0 (not used) to 5. A factor’s share of the result is its weight '
-        f'divided by the sum of the weights. {presets}. Moving any slider switches the preset to Custom.\n\n'
+        f'divided by the sum of the weights. {presets}. Both leave Market Size at 0. Moving any slider switches the preset '
+        'to Custom.\n\n'
         'Each county first gets a **factor score** from 0 to 100: the percent of counties whose value is the same as the '
         'county’s **or worse**.\n'
         f"- Pay: counties with pay at or below it, out of the {sizes['pay']:,} with pay data.\n"
         f"- Rent: counties with rent at or above it, out of the {sizes['rent']:,} with rent data.\n"
-        f"- Unemployment: counties with a rate at or above it, out of the {sizes['unemp']:,} with a rate.\n\n"
+        f"- Unemployment: counties with a rate at or above it, out of the {sizes['unemp']:,} with a rate.\n"
+        f"{jobs_line if size else ''}\n"
         'Each factor uses its own group of counties, including some that cannot be ranked because another value is '
         'missing. Counties with equal values get equal scores, and all of them are counted. For example, '
         f'{int(rates.max()):,} counties share an unemployment rate of {rates.idxmax():.1f}%. The best value scores 100. The '
         'lowest score is the percent of counties tied for worst, so it is never 0. Factor scores do not change when you '
         'move a slider or pick a state.\n\n'
-        '**Fit score = (pay weight × pay score + rent weight × rent score + unemployment weight × unemployment score) '
-        '÷ sum of the weights.** If every weight is 0, there is no ranking.')
+        f'**Fit score = ({formula}) ÷ sum of the weights.** If every weight is 0, there is no ranking.')
 
-    st.markdown('**Worked example: Dallas County, TX with Chase the Bag**')
+    st.markdown('**Worked example: Dallas County, TX with Chase the Bag' + (f' plus Market Size {size}' if size else '') + '**')
     rows, parts, total = [], [], 0.0
-    for factor, (column, better) in scoring.FACTORS.items():
+    for factor in shown:
+        column, better = scoring.FACTORS[factor]
         score = round(100 * counts[factor][dallas] / sizes[factor], 2)
         side = 'at or below' if better == 'higher' else 'at or above'
         rows.append([NAMES[factor], VALUE_FORMAT[factor].format(table[column][dallas]),
@@ -388,7 +423,8 @@ def show_methodology(table: pd.DataFrame) -> None:
     st.markdown(
         'A missing value is never treated as zero. A county is left out only when it lacks a value for a factor you gave a '
         'weight above 0. A factor set to 0 leaves no one out.\n\n'
-        f"**Example, with all three factors active:** {all_three['ranked_nationwide']:,} of {len(table):,} counties can be "
+        f"**Example, with all {'four' if size else 'three'} factors active:** {all_active['ranked_nationwide']:,} of "
+        f"{len(table):,} counties can be "
         'ranked. The count changes when you turn a factor on or off.')
 
     st.subheader('Nationwide rank and state rank')
@@ -397,7 +433,7 @@ def show_methodology(table: pd.DataFrame) -> None:
         'compares it only with the ranked counties there. Picking a state narrows what the table shows; fit scores and '
         'nationwide ranks stay the same. Rank 1 is the best fit.\n\n'
         'Ranks use the unrounded scores, so two counties can show the same fit and still have different ranks.'
-        + look_alike(example))
+        + look_alike(base_example))
 
     st.subheader('Read the results with care')
     st.markdown(
@@ -405,9 +441,9 @@ def show_methodology(table: pd.DataFrame) -> None:
         'Later revisions by the publishers are not included.\n'
         '- **Pay is an industry average.** It includes bonuses and similar pay, and a few very high earners can raise it. '
         'It leaves out government and self-employed work, and finance roles at companies in other industries.\n'
-        '- **Small counties can rank high.** Some counties near the top have fewer than 20 private Finance and Insurance '
-        'jobs, so a high average pay there does not mean many openings. This site does not show job counts.\n'
-        f"- **Pay is often unavailable.** BLS withholds it for {int(pay_status.get('suppressed', 0)):,} counties to protect "
+        '- **Small counties can rank high.** With the presets, some counties near the top have fewer than 20 private '
+        'Finance and Insurance jobs. Compare Counties shows the count, and the Market Size slider can give it weight.\n'
+        f"- **Pay and job counts are often unavailable.** BLS withholds both for {int(pay_status.get('suppressed', 0)):,} counties to protect "
         f"employers’ confidentiality, including Washington, DC, and has no row for {int(pay_status.get('no BLS row', 0)):,} "
         'more.\n'
         '- **Rent is a survey estimate.** It is the median that renters paid, including utilities, over 2020–2024. It can '
@@ -417,7 +453,8 @@ def show_methodology(table: pd.DataFrame) -> None:
         'score. For example, Cottle County, TX shows \\$264 with a margin of plus or minus \\$171.\n'
         f"- **Unemployment is missing for {blanks['unemp']:,} counties,** including Connecticut’s planning regions.\n"
         '- **Scores show order, not distance.** A score says how many counties are the same or worse, not how large the '
-        'difference is.\n'
+        f'difference is. Dallas County has about {job_ratio:.0f} times Benton County’s finance jobs, but its Market Size '
+        f'score is only {job_gap:.0f} points higher.\n'
         '- **Much is not measured.** Taxes, home prices, other living costs, commuting and safety are not included.')
 
 
@@ -449,4 +486,4 @@ result, summary = scoring.rank_counties(table, weights, state)
 show_ranking(table, weights, state, result, summary)
 show_top_chart(table, weights, state, result)
 show_comparison(table, weights, state, result, county_names)
-show_methodology(table)
+show_methodology(table, weights)

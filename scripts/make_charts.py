@@ -2,6 +2,7 @@
 
 Run from the project folder (needs matplotlib, which the website itself does not use):
     .venv\\Scripts\\python.exe scripts\\make_charts.py
+Add --market-size N (1 to 5) to save a second pair, with that Market Size weight, named *_marketsizeN.
 
 Fixed settings, so the files can be reproduced:
     preset    Chase the Bag (pay 5, rent 2, unemployment 1)
@@ -10,6 +11,7 @@ Fixed settings, so the files can be reproduced:
 
 Writes output/charts/sharkonomics_top10.png/.csv and output/charts/sharkonomics_compare.png/.csv.
 """
+import sys
 import textwrap
 from pathlib import Path
 
@@ -27,7 +29,15 @@ OUT = ROOT / 'output' / 'charts'
 PRESET = 'Chase the Bag'
 COMPARE = ['05007', '48113']
 COLORS = chart_data.COLORS['light']
-SETTINGS = f'Settings: {PRESET} (pay 5, rent 2, unemployment 1), nationwide.'
+
+
+def settings(weights: dict) -> str:
+    extra = f", Market Size {weights['jobs']}" if weights['jobs'] else ''
+    return f'Settings: {PRESET} (pay 5, rent 2, unemployment 1{extra}), nationwide.'
+
+
+def suffix(weights: dict) -> str:
+    return f"_marketsize{weights['jobs']}" if weights['jobs'] else ''
 
 
 def finish(fig, ax, caption: str, path: Path) -> None:
@@ -37,7 +47,7 @@ def finish(fig, ax, caption: str, path: Path) -> None:
     ax.xaxis.grid(True, color='#e5e5e5', linewidth=0.8)
     ax.set_axisbelow(True)
     wrapped = textwrap.fill(caption, 160)
-    fig.text(0.01, 0.01, wrapped, fontsize=8, color='#555555', va='bottom')
+    fig.text(0.01, 0.01, wrapped, fontsize=8, color='#555555', va='bottom', parse_math=False)  # dollar signs are money
     bottom = (len(wrapped.splitlines()) * 0.135 + 0.2) / fig.get_figheight()
     fig.tight_layout(rect=(0, bottom, 1, 1))
     fig.savefig(path, dpi=160)
@@ -67,11 +77,11 @@ def top_chart(table, result, weights) -> None:
     ax.set_xlabel('Fit score (points out of 100)')
     ax.set_ylabel('County (nationwide rank)')
     ax.set_title(f'Top {len(counties)} counties: where the fit score comes from', loc='left', pad=28)
-    ax.legend(title=None, loc='lower left', bbox_to_anchor=(0, 1.0), ncols=3, frameon=False)
-    finish(fig, ax, f'{SETTINGS} Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. '
+    ax.legend(title=None, loc='lower left', bbox_to_anchor=(0, 1.0), ncols=4, frameon=False)
+    finish(fig, ax, f'{settings(weights)} Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. '
                     f'{int(result.eligible.sum()):,} of {len(table):,} counties have all values needed. '
-                    f'{chart_data.SOURCE_NOTE}', OUT / 'sharkonomics_top10.png')
-    data.drop(columns=['factor_key', 'label', 'state_rank']).to_csv(OUT / 'sharkonomics_top10.csv', index=False)
+                    f'{chart_data.source_note(weights)}', OUT / f'sharkonomics_top10{suffix(weights)}.png')
+    data.drop(columns=['factor_key', 'label', 'state_rank']).to_csv(OUT / f'sharkonomics_top10{suffix(weights)}.csv', index=False)
     report('top10', data, 'points', f'category axis {counties.label.iloc[0]} to {counties.label.iloc[-1]}')
     print(f'       bar totals {counties.fit.min():.4f} to {counties.fit.max():.4f}; largest gap to fit {gap:.1e}')
 
@@ -95,23 +105,24 @@ def compare_chart(table, result, weights) -> None:
     ax.set_xlabel('Factor score (0–100, before weighting)')
     ax.set_ylabel('Factor (weight)')
     ax.set_title(f'Factor scores before weighting: {names[COMPARE[0]]} and {names[COMPARE[1]]}', loc='left', pad=46)
-    handles = [Patch(color=COLORS[f], label=chart_data.NAMES[f]) for f in scoring.FACTORS]
-    first = ax.legend(handles=handles, loc='lower left', bbox_to_anchor=(0, 1.065), ncols=3, frameon=False)
+    handles = [Patch(color=COLORS[f], label=chart_data.NAMES[f]) for f in scoring.shown_factors(weights)]
+    first = ax.legend(handles=handles, loc='lower left', bbox_to_anchor=(0, 1.065), ncols=4, frameon=False)
     ax.add_artist(first)
     ax.legend(handles=[Patch(color='#555555', alpha=a, label=names[g]) for g, a in zip(COMPARE, (1.0, 0.45))],
               loc='lower left', bbox_to_anchor=(0, 1.0), ncols=2, frameon=False)
     values = '; '.join(f'{names[g]}: ' + ', '.join(
-        f'{r.factor.lower()} {r.value_text}' for r in data[data.GEOID == g].itertuples()) for g in COMPARE)
-    finish(fig, ax, f'{SETTINGS} Higher is better on every factor. {len(drawn)} of {len(data)} values available. '
-                    f'Raw values — {values}. {chart_data.SOURCE_NOTE}', OUT / 'sharkonomics_compare.png')
-    drawn.drop(columns=['factor_key', 'factor_label']).to_csv(OUT / 'sharkonomics_compare.csv', index=False)
+        r.value_text if r.factor_key == 'jobs' else f'{r.factor.lower()} {r.value_text}' for r in data[data.GEOID == g].itertuples()) for g in COMPARE)
+    finish(fig, ax, f'{settings(weights)} Higher is better on every factor. {len(drawn)} of {len(data)} values available. '
+                    f'Raw values — {values}. {chart_data.source_note(weights)}', OUT / f'sharkonomics_compare{suffix(weights)}.png')
+    drawn.drop(columns=['factor_key', 'factor_label']).to_csv(OUT / f'sharkonomics_compare{suffix(weights)}.csv', index=False)
     report('compare', drawn, 'factor_score', f'category axis {factors[0]} to {factors[-1]}')
 
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     table = scoring.load_counties(ROOT / 'data_clean' / 'sharkonomics_counties.csv')
-    weights = scoring.PRESETS[PRESET]
+    size = int(sys.argv[sys.argv.index('--market-size') + 1]) if '--market-size' in sys.argv else 0
+    weights = {**scoring.PRESETS[PRESET], 'jobs': size}
     result, _ = scoring.rank_counties(table, weights)
     top_chart(table, result, weights)
     compare_chart(table, result, weights)

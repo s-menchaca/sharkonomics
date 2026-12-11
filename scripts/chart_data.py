@@ -8,15 +8,23 @@ import pandas as pd
 
 import scoring
 
-NAMES = {'pay': 'Finance pay', 'rent': 'Median gross rent', 'unemp': 'Unemployment'}
-VALUE_FORMAT = {'pay': '${:,.0f}', 'rent': '${:,.0f}', 'unemp': '{:.1f}%'}
-VALUE_WITH_UNIT = {'pay': '${:,.0f} a year (2025)', 'rent': '${:,.0f} a month (2020–2024)', 'unemp': '{:.1f}% (2023)'}
-# One color per factor in both charts: the first three slots of a colorblind-safe categorical palette
-COLORS = {'light': {'pay': '#257de0', 'rent': '#f47230', 'unemp': '#00b894'},
-          'dark': {'pay': '#338ced', 'rent': '#e76624', 'unemp': '#00a888'}}
+NAMES = {'pay': 'Finance pay', 'rent': 'Median gross rent', 'unemp': 'Unemployment', 'jobs': 'Market Size'}
+VALUE_FORMAT = {'pay': '${:,.0f}', 'rent': '${:,.0f}', 'unemp': '{:.1f}%', 'jobs': '{:,.0f}'}
+VALUE_WITH_UNIT = {'pay': '${:,.0f} a year (2025)', 'rent': '${:,.0f} a month (2020–2024)', 'unemp': '{:.1f}% (2023)',
+                   'jobs': '{:,.0f} Finance and Insurance jobs (2025 average)'}
+# One color per factor in both charts: the first four slots of a colorblind-safe categorical palette, in order
+COLORS = {'light': {'pay': '#257de0', 'rent': '#f47230', 'unemp': '#00b894', 'jobs': '#f2a600'},
+          'dark': {'pay': '#338ced', 'rent': '#e76624', 'unemp': '#00a888', 'jobs': '#d28e05'}}
 SOURCE_NOTE = ('Sources: finance pay, BLS QCEW 2025 annual averages (downloaded 2026-12-10); median gross rent, '
                'U.S. Census Bureau ACS 2020–2024 five-year estimates, table B25064 (downloaded 2026-12-11); unemployment, '
                'BLS LAUS 2023 annual rate via USDA ERS (downloaded 2026-11-12).')
+
+
+def source_note(weights: dict) -> str:
+    """The chart source line; it names the job counts only when Market Size is drawn."""
+    if not weights['jobs']:
+        return SOURCE_NOTE
+    return SOURCE_NOTE.replace('finance pay, BLS QCEW', 'finance pay and Finance and Insurance jobs, BLS QCEW')
 
 TOP_COLUMNS = ['position', 'GEOID', 'county', 'state', 'nationwide_rank', 'state_rank', 'label', 'factor_key', 'factor',
                'weight', 'value', 'value_text', 'factor_score', 'points', 'start', 'end', 'fit']
@@ -45,9 +53,10 @@ def top_counties(table: pd.DataFrame, result: pd.DataFrame, weights: dict, state
 
 
 def pair_scores(table: pd.DataFrame, result: pd.DataFrame, weights: dict, geoids: list, names: dict) -> pd.DataFrame:
-    """Factor scores before weighting for two counties: one row per factor and county."""
+    """Factor scores before weighting for two counties: one row per shown factor and county."""
     rows = []
-    for factor, (column, _) in scoring.FACTORS.items():
+    for factor in scoring.shown_factors(weights):
+        column = scoring.FACTORS[factor][0]
         label = (f'{NAMES[factor]} · weight {weights[factor]}' if weights[factor]
                  else f'{NAMES[factor]} · weight 0 (not used)')
         for order, geoid in enumerate(geoids, start=1):
