@@ -1,7 +1,8 @@
 """Sharkonomics scoring rules (FINN 43203 capstone: Where should a finance graduate live?)
 
 Rules approved 2026-12-10; the rent measure changed to Census median gross rent on 2026-12-11, and the optional
-Market Size factor (weight 0 unless the visitor raises it) was added the same day.
+Market Size factor (weight 0 unless the visitor raises it) was added the same day, as was the optional Weather Fit
+factor.
 Change these rules only with the project owner's approval.
 
 DATA
@@ -12,10 +13,16 @@ DATA
     jobs   finance_insurance_jobs_2025  private Finance and Insurance jobs, 2025 annual average   higher is better
   jobs is Market Size: existing filled jobs at employers in that industry, not job openings. It is optional, starts at
   weight 0 in both presets, and is scored by the same rule as the other factors.
+    weather  weather_degrees_off      distance from the visitor's target temperature, deg F        lower is better
+  weather is Weather Fit, also optional and 0 in both presets. The data file holds each county's 2016-2025 average for
+  every calendar month (NOAA nClimDiv county monthly mean temperature; a month is saved only with all ten years).
+  weather_degrees_off = |the chosen month's average - the target|, worked in whole hundredths of a degree, so being the
+  same distance above or below the target is an exact tie. The target is a preference, not a filter: no county is left
+  out for being too warm or too cool. Changing the target or month changes only Weather Fit scores.
 
 FACTOR SCORES (0 to 100)
   score = 100 x (counties in the pool with the same value as this county or a worse one) / (pool size)
-  Worse means lower pay, higher rent or higher unemployment. Counting "at or worse" is an explicit choice for this
+  Worse means lower pay, higher rent, higher unemployment, fewer jobs or farther from the target temperature. Counting "at or worse" is an explicit choice for this
   capstone. These are factor scores, not a percentile that counts only values strictly below.
   Pool: every county with a value for that factor (Puerto Rico included), whether or not it can be ranked.
   Ties: counties with equal values get the same score, and the count includes all of them.
@@ -55,22 +62,41 @@ TABLE = Path(__file__).resolve().parent.parent / 'data_clean' / 'sharkonomics_co
 FACTORS = {'pay': ('finance_pay_2025', 'higher'),
            'rent': ('median_gross_rent_2020_2024', 'lower'),
            'unemp': ('Unemployment_rate_2023', 'lower'),
-           'jobs': ('finance_insurance_jobs_2025', 'higher')}
-OPTIONAL = ('jobs',)  # left out of charts and score rows until its weight is above 0
-PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1, 'jobs': 0},
-           'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1, 'jobs': 0}}
+           'jobs': ('finance_insurance_jobs_2025', 'higher'),
+           'weather': ('weather_degrees_off', 'lower')}
+OPTIONAL = ('jobs', 'weather')  # left out of charts and score rows until its weight is above 0
+PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1, 'jobs': 0, 'weather': 0},
+           'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1, 'jobs': 0, 'weather': 0}}
+MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
+          'December')
+TEMP_COLUMNS = tuple(f'avg_temp_f_2016_2025_{month[:3].lower()}' for month in MONTHS)
+TARGET_RANGE = (-10, 100)  # deg F; the saved county averages run from about -9.5 to 95.2
+DEFAULT_TARGET, DEFAULT_MONTH = 65, 7
 NO_FACTOR_MESSAGE = 'Choose at least one factor.'
 
 
+def with_weather(table: pd.DataFrame, target: int = DEFAULT_TARGET, month: int = DEFAULT_MONTH) -> pd.DataFrame:
+    """A copy of the table with the chosen month's average temperature and its distance from the target."""
+    low, high = TARGET_RANGE
+    if type(target) is not int or not low <= target <= high:
+        raise ValueError(f'target temperature must be a whole number from {low} to {high}')
+    if type(month) is not int or not 1 <= month <= 12:
+        raise ValueError('month must be a whole number from 1 to 12')
+    average = table[TEMP_COLUMNS[month - 1]]
+    # whole hundredths of a degree, so equal distances are exactly equal and tie
+    distance = ((average * 100).round() - 100 * target).abs() / 100
+    return table.assign(weather_month_average=average, weather_degrees_off=distance)
+
+
 def load_counties(path=TABLE) -> pd.DataFrame:
-    table = pd.read_csv(path, dtype={'GEOID': str})
+    table = pd.read_csv(path, dtype={'GEOID': str, 'weather_noaa_code': str})
     if not (table.GEOID.str.fullmatch(r'\d{5}').all() and table.GEOID.is_unique):
         raise ValueError('GEOID must be unique five-character text')
     rate = table.Unemployment_rate_2023
     if ((rate - rate.round(1)).abs() > 1e-9).any():
         raise ValueError('unemployment rates are expected to have one decimal')
     table['Unemployment_rate_2023'] = rate.round(1)  # removes floating-point noise so equal rates tie
-    return table
+    return with_weather(table)
 
 
 def shown_factors(weights: dict) -> list:
@@ -153,9 +179,10 @@ def run_checks() -> int:
     counts, sizes = factor_counts(table)
 
     # pools, factor scores and ties
-    check('pool sizes', {'pay': 2541, 'rent': 3215, 'unemp': 3212, 'jobs': 2541}, sizes)
-    for geoid, raw, count, score in (('05007', (96387, 1277, 2.4), (2123, 448, 2882, 2276), ('83.5', '13.9', '89.7', '89.6')),
-                                     ('48113', (154147, 1565, 3.8), (2476, 210, 1239, 2537), ('97.4', '6.5', '38.6', '99.8'))):
+    check('pool sizes', {'pay': 2541, 'rent': 3215, 'unemp': 3212, 'jobs': 2541, 'weather': 3134}, sizes)
+    for geoid, raw, count, score in (
+            ('05007', (96387, 1277, 2.4), (2123, 448, 2882, 2276, 1107), ('83.5', '13.9', '89.7', '89.6', '35.3')),
+            ('48113', (154147, 1565, 3.8), (2476, 210, 1239, 2537, 41), ('97.4', '6.5', '38.6', '99.8', '1.3'))):
         i = table.index[table.GEOID == geoid][0]
         check(f'{geoid} raw values', raw, (round(table.finance_pay_2025[i]), round(table.median_gross_rent_2020_2024[i]),
                                           float(table.Unemployment_rate_2023[i])))
@@ -178,8 +205,8 @@ def run_checks() -> int:
                     f'best value held by {int((values == best).sum())}; largest tie {int(shared.max())} counties at {shared.idxmax():,.1f}')
 
     # presets, nationwide
-    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2', '0.0')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8', '0.0'))},
-                'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2', '0.0')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8', '0.0'))}}
+    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2', '0.0', '0.0')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8', '0.0', '0.0'))},
+                'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2', '0.0', '0.0')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8', '0.0', '0.0'))}}
     results = {}
     for preset, weights in PRESETS.items():
         result, summary = rank_counties(table, weights)
@@ -221,30 +248,35 @@ def run_checks() -> int:
              ('pay', 'unemp'): 2534, ('pay', 'jobs'): 2541, ('rent', 'unemp'): 3205, ('rent', 'jobs'): 2541,
              ('unemp', 'jobs'): 2534, ('pay', 'rent', 'unemp'): 2534, ('pay', 'rent', 'jobs'): 2541,
              ('pay', 'unemp', 'jobs'): 2534, ('rent', 'unemp', 'jobs'): 2534, ('pay', 'rent', 'unemp', 'jobs'): 2534}
-    for size in (1, 2, 3, 4):
+    # with Weather Fit: only the three county pairs and triples without pay or jobs keep more than 2,474
+    with_temperature = {(): 3134, ('rent',): 3127, ('unemp',): 3133, ('rent', 'unemp'): 3126}
+    for size in (1, 2, 3, 4, 5):
         for combo in combinations(FACTORS, size):
             _, summary = rank_counties(table, {f: 1 if f in combo else 0 for f in FACTORS})
-            check(f'pool with {"+".join(combo)}', (pools[combo], 3222 - pools[combo]),
+            others = tuple(f for f in combo if f != 'weather')
+            expected_pool = with_temperature.get(others, 2474) if 'weather' in combo else pools[combo]
+            check(f'pool with {"+".join(combo)}', (expected_pool, 3222 - expected_pool),
                   (summary['ranked_nationwide'], summary['missing_in_area']))
-    off, summary = rank_counties(table, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0})
+    off, summary = rank_counties(table, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0, 'weather': 0})
     check('rent off pool', 2534, summary['ranked_nationwide'])
     for geoid, fit, rank in (('48113', '87.6', 168), ('05007', '84.6', 268)):
         check(f'rent off {geoid} fit, rank', (fit, rank), (one(row(off, geoid).fit), int(row(off, geoid).national_rank)))
     check('zero-weight factor contributes nothing', 0.0, float(off.contribution_rent[off.eligible].abs().max()))
     no_rent = table.assign(median_gross_rent_2020_2024=np.nan)
-    again, _ = rank_counties(no_rent, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0})
+    again, _ = rank_counties(no_rent, {'pay': 5, 'rent': 0, 'unemp': 1, 'jobs': 0, 'weather': 0})
     check('blanking a zero-weight column changes no fit or rank', True,
           again[['fit', 'national_rank']].equals(off[['fit', 'national_rank']]))
     dc_on, _ = rank_counties(table, PRESETS['Chase the Bag'])
-    dc_off, _ = rank_counties(table, {'pay': 0, 'rent': 2, 'unemp': 1, 'jobs': 0})
+    dc_off, _ = rank_counties(table, {'pay': 0, 'rent': 2, 'unemp': 1, 'jobs': 0, 'weather': 0})
     check('DC with pay weighted: left out for', (False, 'pay'), (bool(row(dc_on, '11001').eligible), row(dc_on, '11001').missing))
     check('DC with pay at zero: ranked', True, bool(row(dc_off, '11001').eligible))
-    none, summary = rank_counties(table, {'pay': 0, 'rent': 0, 'unemp': 0, 'jobs': 0}, state='TX')
+    none, summary = rank_counties(table, {'pay': 0, 'rent': 0, 'unemp': 0, 'jobs': 0, 'weather': 0}, state='TX')
     check('all weights zero: message', NO_FACTOR_MESSAGE, summary['message'])
     check('all weights zero: nothing ranked or counted as missing', (0, 0, 0),
           (summary['ranked_nationwide'], summary['missing_in_area'], int(none[['fit', 'national_rank', 'area_rank']].notna().sum().sum())))
-    for bad in ({'pay': 6, 'rent': 0, 'unemp': 0, 'jobs': 0}, {'pay': -1, 'rent': 1, 'unemp': 1, 'jobs': 0},
-                {'pay': 2.5, 'rent': 1, 'unemp': 1, 'jobs': 0}, {'pay': 1, 'rent': 1, 'unemp': 1}):
+    for bad in ({'pay': 6, 'rent': 0, 'unemp': 0, 'jobs': 0, 'weather': 0},
+                {'pay': -1, 'rent': 1, 'unemp': 1, 'jobs': 0, 'weather': 0},
+                {'pay': 2.5, 'rent': 1, 'unemp': 1, 'jobs': 0, 'weather': 0}, {'pay': 1, 'rent': 1, 'unemp': 1}):
         try:
             rank_counties(table, bad)
             check(f'weights {bad} rejected', True, False)
@@ -261,8 +293,39 @@ def run_checks() -> int:
         for geoid, (fit, rank) in examples.items():
             r = row(result, geoid)
             check(f'{preset} Market Size 3 {geoid} fit, rank', (fit, rank), (one(r.fit), int(r.national_rank)))
-    check('optional factor shown only when weighted', (['pay', 'rent', 'unemp'], ['pay', 'rent', 'unemp', 'jobs']),
-          (shown_factors(PRESETS['Chase the Bag']), shown_factors({**PRESETS['Chase the Bag'], 'jobs': 1})))
+    check('optional factor shown only when weighted',
+          (['pay', 'rent', 'unemp'], ['pay', 'rent', 'unemp', 'jobs'], ['pay', 'rent', 'unemp', 'weather']),
+          (shown_factors(PRESETS['Chase the Bag']), shown_factors({**PRESETS['Chase the Bag'], 'jobs': 1}),
+           shown_factors({**PRESETS['Chase the Bag'], 'weather': 1})))
+
+    # Weather Fit: expected values were computed separately from the raw NOAA file with exact fractions
+    chase = {**PRESETS['Chase the Bag'], 'weather': 3}
+    check('July 2016-2025 averages for Benton, Dallas', (79.45, 85.92),
+          tuple(float(table.avg_temp_f_2016_2025_jul[table.GEOID == g].iat[0]) for g in ('05007', '48113')))
+    for target, month, examples in ((65, 7, {'05007': ('14.45', '58.3', 750), '48113': ('20.92', '49.3', 1258)}),
+                                    (85, 7, {'05007': ('5.55', '66.4', 236), '48113': ('0.92', '75.1', 36)}),
+                                    (65, 1, {'05007': ('28.49', '65.2', 294), '48113': ('18.68', '72.2', 88)})):
+        chosen = with_weather(table, target, month)
+        result, summary = rank_counties(chosen, chase)
+        check(f'{MONTHS[month - 1]} {target}F ranked', 2474, summary['ranked_nationwide'])
+        for geoid, (degrees, fit, rank) in examples.items():
+            r, c = row(result, geoid), row(chosen, geoid)
+            check(f'{MONTHS[month - 1]} {target}F {geoid} degrees, fit, rank', (degrees, fit, rank),
+                  (f'{c.weather_degrees_off:.2f}', one(r.fit), int(r.national_rank)))
+    # the same distance warmer and cooler is one score
+    chosen = with_weather(table, 75, 7)
+    result, _ = rank_counties(chosen, chase)
+    side = pd.DataFrame({'off': chosen.weather_degrees_off, 'warmer': chosen.weather_month_average > 75,
+                         'score': result.score_weather}).dropna()
+    both_sides = side.groupby('off').filter(lambda g: g.warmer.nunique() == 2)
+    check('some distances occur both warmer and cooler than 75F', True, len(both_sides) > 0)
+    check('equal distance above or below the target gets one score', 1, int(both_sides.groupby('off').score.nunique().max()))
+    for target, month in ((101, 7), (-11, 7), (65.5, 7), (65, 0), (65, 13)):
+        try:
+            with_weather(table, target, month)
+            check(f'target {target} month {month} rejected', True, False)
+        except ValueError:
+            check(f'target {target} month {month} rejected', True, True)
 
     print(f'checks passed: {passed} | differences: {len(failures)}')
     for line in failures:

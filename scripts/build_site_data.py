@@ -1,22 +1,33 @@
-"""Build the website's data file by joining Census median gross rent and BLS finance job counts onto the county table.
+"""Build the website's data file by joining Census median gross rent, BLS finance job counts and NOAA monthly
+temperatures onto the county table.
 
 Reads data_clean/capstone_county_table.csv (the spine, left unchanged; county codes and names, 2025 finance pay and
 2023 unemployment), the 2020-2024 American Community Survey five-year file for table B25064, and the 2025 BLS QCEW
-annual averages by industry, both as logged in data_raw/manifest.csv. Writes data_clean/sharkonomics_counties.csv with only the columns the website needs, plus
-output/memo_ACS_B25064_2020_2024.md and output/memo_QCEW_finance_jobs_2025.md. Nothing is saved unless every check passes.
+annual averages by industry, and NOAA's nClimDiv county average temperature file with its county crosswalk and county
+readme, all as logged in data_raw/manifest.csv. Writes data_clean/sharkonomics_counties.csv with only the columns the
+website needs, plus output/memo_ACS_B25064_2020_2024.md, output/memo_QCEW_finance_jobs_2025.md and
+output/memo_NOAA_climdiv_tmpccy.md. Nothing is saved unless every check passes.
 
 A Census special code (a large negative number) becomes a blank, never zero and never a rent.
 BLS withholds employment and wages together (disclosure_code N) and writes zero in both; those become blanks.
+A temperature month is saved only with a usable value in all ten years, 2016-2025; otherwise it is blank.
+NOAA numbers states its own way. Counties are matched with NOAA's county-to-climdivs crosswalk; for the 38 counties
+listed in VERIFIED_BY_CODE_RULE, which the crosswalk omits, with the county readme's rule (NOAA state code followed by
+the Census county code). Each of the 38 was checked on 2026-12-11 against NOAA's Climate at a Glance page for that
+county: the name equals the Census name and all ten July values equal the file's. No other county is matched.
 The inputs are local project files, so this script documents the join; the website needs only its output.
 """
 import csv
 import hashlib
 import io
+import re
 import sys
 import zipfile
 from pathlib import Path
 
 import pandas as pd
+
+import scoring
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / 'data_clean' / 'capstone_county_table.csv'
@@ -28,13 +39,28 @@ QCEW_MEMBER = '2025.annual.by_industry/2025.annual 52 NAICS 52 Finance and insur
 JOBS_MEMO = ROOT / 'output' / 'memo_QCEW_finance_jobs_2025.md'
 JOBS = 'finance_insurance_jobs_2025'
 RENT = 'median_gross_rent_2020_2024'
-KEEP = ['GEOID', 'USPS', 'NAME', 'finance_pay_2025', 'finance_pay_status', JOBS, RENT, 'Unemployment_rate_2023']
+NOAA = ROOT / 'data_raw' / 'climdiv-tmpccy-v1.0.0-20261207_2026-12-11.txt'
+CROSSWALK = ROOT / 'data_raw' / 'NOAA_county-to-climdivs_2026-12-11.txt'
+README = ROOT / 'data_raw' / 'NOAA_county-readme_2026-12-11.txt'
+NOAA_MEMO = ROOT / 'output' / 'memo_NOAA_climdiv_tmpccy.md'
+YEARS = range(2016, 2026)
+SHORT_MONTHS = [month[:3] for month in scoring.MONTHS]
+TEMPS = list(scoring.TEMP_COLUMNS)
+STATE_NAMES = {'02': 'Alaska', '15': 'Hawaii', '22': 'Louisiana', '51': 'Virginia', '53': 'Washington'}
+VERIFIED_BY_CODE_RULE = [
+    '02013', '02016', '02020', '02050', '02060', '02063', '02066', '02068', '02070', '02090', '02100', '02105', '02110',
+    '02122', '02130', '02150', '02158', '02164', '02170', '02180', '02185', '02188', '02195', '02198', '02220', '02230',
+    '02240', '02275', '02282', '02290', '15001', '15003', '15005', '15007', '15009', '22087', '51735', '53029']
+KEEP = ['GEOID', 'USPS', 'NAME', 'finance_pay_2025', 'finance_pay_status', JOBS, RENT, 'Unemployment_rate_2023',
+        'weather_noaa_code', 'weather_match', *TEMPS]
 COUNTY = '0500000US'          # summary level 050, followed by the five-character county code
 NOT_COMPUTED = -666666666     # Census: not enough sample observations to compute the estimate
 TOP_CODE, BOTTOM_CODE = 3501, 99
 EXPECTED = {'rows out': 3222, 'matched': 3222, 'special codes': 7, 'rent 05007': '1277', 'rent 48113': '1565',
             'jobs matched': 3203, 'jobs usable': 2541, 'jobs suppressed': 662, 'jobs no row': 19,
-            'jobs 05007': '3056', 'jobs 48113': '113300', 'jobs 48101': '17'}
+            'jobs 05007': '3056', 'jobs 48113': '113300', 'jobs 48101': '17',
+            'weather matched': 3134, 'weather by crosswalk': 3096, 'weather by code rule': 38, 'weather all months': 3134,
+            'weather and three factors': 2474, 'july 05007': '79.45', 'july 48113': '85.92'}
 
 
 def sha(path: Path) -> str:
@@ -102,6 +128,50 @@ if not ((pd.to_numeric(job_side.avg_annual_pay[usable]) == pd.to_numeric(job_sid
     stop('the QCEW rows do not agree with the pay already in the county table.')
 joined[JOBS] = job_side.annual_avg_emplvl.where(usable, '').values
 unused = qcew[~qcew.area_fips.isin(base.GEOID)]
+
+# temperatures: NOAA county monthly averages, one row per county and year, reduced to one 2016-2025 average per county
+logged = {r['file_name']: r for r in csv.DictReader(open(ROOT / 'data_raw' / 'manifest.csv', newline=''))}
+for source in (NOAA, CROSSWALK, README):
+    if sha(source) != logged[source.name]['sha256']:
+        stop(f'{source.name} does not match the hash in the manifest.')
+lines = NOAA.read_text(encoding='ascii').splitlines()
+if not all(re.fullmatch(r'\d{5}02\d{4}', line[:11]) for line in lines):
+    stop('a NOAA row is not a county average-temperature row.')
+climate = pd.DataFrame([[line[:5], int(line[7:11]), *(line[11 + 7 * i:18 + 7 * i] for i in range(12))] for line in lines],
+                       columns=['noaa', 'year', *SHORT_MONTHS])
+climate[SHORT_MONTHS] = climate[SHORT_MONTHS].astype(float)
+if climate.duplicated(['noaa', 'year']).any():
+    stop('a NOAA county has two rows for one year.')
+recent = climate[climate.year.isin(YEARS)]
+# NOAA writes -99.99 or -99.90 where a month has no value
+tenths = (recent[SHORT_MONTHS] * 10).round().where(recent[SHORT_MONTHS] > -99)
+counted = tenths.groupby(recent.noaa).count()
+sums = tenths.groupby(recent.noaa).sum().where(counted == len(YEARS))  # ten tenths = the average in hundredths
+
+pairs = [line.split() for line in CROSSWALK.read_text(encoding='ascii').splitlines() if re.match(r'^\d{5}\s+\d{5}\s+\d{4}', line)]
+walk = pd.DataFrame(pairs, columns=['fips', 'noaa', 'division'])
+if not (walk.fips.is_unique and walk.noaa.is_unique):
+    stop('the NOAA crosswalk does not pair counties one-to-one.')
+guide = README.read_text(encoding='ascii', errors='replace')
+state_block = guide[guide.index('STATE CODE TABLE'):guide.index('FILE FORMAT:', guide.index('STATE CODE TABLE'))]
+noaa_state = {name.strip(): code for code, name in re.findall(r'\b(\d{2}) ([A-Z][a-z]+(?: [A-Z][a-z]+)?)', state_block)}
+
+listed = dict(zip(walk.fips, walk.noaa))
+by_rule = {geoid: noaa_state[STATE_NAMES[geoid[:2]]] + geoid[2:] for geoid in VERIFIED_BY_CODE_RULE}
+if set(by_rule) & set(listed):
+    stop('a code-rule county is already in the crosswalk.')
+codes, methods = [], []
+for geoid in joined.GEOID:
+    noaa, method = (listed[geoid], 'NOAA crosswalk') if geoid in listed else (by_rule.get(geoid), 'NOAA county code rule')
+    if noaa not in sums.index:
+        noaa, method = '', ''
+    codes.append(noaa)
+    methods.append(method)
+joined['weather_noaa_code'], joined['weather_match'] = codes, methods
+if not joined.weather_noaa_code[joined.weather_noaa_code != ''].is_unique:
+    stop('two counties were matched to one NOAA code.')
+for month, column in zip(SHORT_MONTHS, TEMPS):
+    joined[column] = ['' if not code or pd.isna(sums.at[code, month]) else f'{sums.at[code, month] / 100:.2f}' for code in codes]
 site = joined[KEEP]
 outside = acs[~acs.fips.isin(base.GEOID)]
 rent_of = lambda g: site.loc[site.GEOID == g, RENT].iat[0]
@@ -110,13 +180,21 @@ found = {'jobs matched': int(job_matched.sum()), 'jobs usable': int(usable.sum()
          'jobs no row': int((~job_matched).sum()), 'jobs 05007': jobs_of('05007'), 'jobs 48113': jobs_of('48113'),
          'jobs 48101': jobs_of('48101'), 'rows out': len(site), 'matched': int(matched.sum()), 'special codes': int((estimate == NOT_COMPUTED).sum()),
          'rent 05007': rent_of('05007'), 'rent 48113': rent_of('48113')}
+has_weather = (site[TEMPS] != '').all(axis=1)
+three = (site.finance_pay_2025 != '') & (site[RENT] != '') & (site.Unemployment_rate_2023 != '')
+found.update({'weather matched': int((site.weather_noaa_code != '').sum()),
+              'weather by crosswalk': int((site.weather_match == 'NOAA crosswalk').sum()),
+              'weather by code rule': int((site.weather_match == 'NOAA county code rule').sum()),
+              'weather all months': int(has_weather.sum()), 'weather and three factors': int((has_weather & three).sum()),
+              'july 05007': site.loc[site.GEOID == '05007', TEMPS[6]].iat[0],
+              'july 48113': site.loc[site.GEOID == '48113', TEMPS[6]].iat[0]})
 differ = {k: (EXPECTED[k], found[k]) for k in EXPECTED if EXPECTED[k] != found[k]}
 if differ:
     stop(f'expected and found differ {differ}.')
 
 site.to_csv(OUT, index=False, encoding='utf-8')
 saved = pd.read_csv(OUT, dtype=str, keep_default_na=False)
-carried = [c for c in KEEP if c not in (RENT, JOBS)]
+carried = [c for c in KEEP if c in base.columns]
 if not (saved.equals(site.reset_index(drop=True)) and saved[carried].equals(base[carried]) and sha(BASE) == base_hash):
     OUT.unlink()
     stop('the saved file does not preserve the carried columns.')
@@ -238,6 +316,67 @@ The saved website charts use Market Size weight 0, so they do not draw it. `scri
 saves local copies with it: `output/charts/sharkonomics_top10_marketsize3` and `sharkonomics_compare_marketsize3`.
 """
 JOBS_MEMO.write_text(jobs_memo, encoding='utf-8')
+# ---- temperature memo ----
+named = saved.NAME + ', ' + saved.USPS
+blank_weather = ~has_weather.values
+blank_by_state = saved.USPS[blank_weather].value_counts()
+unused_codes = sorted(set(sums.index) - set(saved.weather_noaa_code))
+missing_codes = int((climate[SHORT_MONTHS] <= -99).sum().sum())
+spread = lambda column: pd.to_numeric(saved[column][saved[column] != ''])
+january, july = spread(TEMPS[0]), spread(TEMPS[6])
+noaa_man = logged[NOAA.name]
+other_blank = '; '.join(named[blank_weather & ~saved.USPS.isin(['PR', 'CT']).values])
+noaa_memo = f"""# Data memo: NOAA nClimDiv county average temperature
+
+## Source and pull date
+NOAA National Centers for Environmental Information, {noaa_man['url']}
+`data_raw/{NOAA.name}`, pulled {noaa_man['pulled_at_utc']} (UTC), {int(noaa_man['size_bytes']):,} bytes, SHA-256 `{noaa_man['sha256']}`.
+With it: `{CROSSWALK.name}` (county crosswalk, {len(walk):,} rows) and `{README.name}` (record layout and state codes).
+
+## Rows and unit of observation
+{len(climate):,} fixed-width rows. One row is one county in one year with 12 monthly average temperatures, deg F.
+Codes are NOAA's state number plus the county number, text. {climate.noaa.nunique():,} county codes.
+
+## Period
+{climate.year.min()} to {climate.year.max()}. Used: {YEARS.start} to {YEARS.stop - 1}.
+
+## Missing and duplicates
+{missing_codes:,} cells hold a missing code (-99.90, months not yet observed); none in {YEARS.start}-{YEARS.stop - 1}. No duplicate county-year keys.
+
+## Caveats
+- A value is a countywide area-weighted monthly mean, not a daytime high or a town's temperature.
+- A ten-year average is not NOAA's official 30-year normal. NOAA can revise the latest two years.
+- No Puerto Rico. Connecticut is reported by its former counties, not the planning regions this table uses.
+
+## Cleaning
+A month's average was saved only with all ten yearly values, rounded to two decimals (exact for ten tenths).
+
+## Combining
+{len(recent):,} county-year rows ({YEARS.start}-{YEARS.stop - 1}) aggregated to {len(sums):,} rows, one per county.
+Left join onto the county table (spine), one-to-one: `GEOID` to the NOAA code through the crosswalk, or the county code
+rule for {found['weather by code rule']} verified counties (record: `output/noaa_county_matches_by_code_rule.csv`). Text and unique on both sides.
+Rows in: {len(base):,} and {len(sums):,}. Rows out: {len(site):,}. Matched: {found['weather matched']:,} ({found['weather by crosswalk']:,} crosswalk, {found['weather by code rule']} code rule).
+Unmatched counties: {int(blank_weather.sum())} ({', '.join(f'{n} {s}' for s, n in blank_by_state.items())}); outside Puerto Rico and Connecticut: {other_blank}.
+Examples: {examples(named[blank_weather])}.
+Unused NOAA codes: {len(unused_codes)}, Connecticut's former counties ({examples(unused_codes)}).
+Spot checks, July: Benton County, AR {found['july 05007']}; Dallas County, TX {found['july 48113']}.
+
+## Summarizing
+`{TEMPS[0]}` (n = {len(january):,}, {len(saved) - len(january)} blank rows left out): minimum {january.min():.2f}, median {january.median():.2f}, mean {january.mean():.2f}, maximum {january.max():.2f}.
+`{TEMPS[6]}` (n = {len(july):,}, {len(saved) - len(july)} blank rows left out): minimum {july.min():.2f}, median {july.median():.2f}, mean {july.mean():.2f}, maximum {july.max():.2f}.
+Counties with all twelve months: {found['weather all months']:,}. With pay, rent, unemployment and temperature: {found['weather and three factors']:,}.
+
+## Visualizing
+The saved website charts use Weather Fit weight 0. `scripts/make_charts.py --weather 3 --target 65 --month 7` saves local
+copies with it: `output/charts/sharkonomics_top10_weather3_65F_07` and `sharkonomics_compare_weather3_65F_07`.
+"""
+NOAA_MEMO.write_text(noaa_memo, encoding='utf-8')
+print(f'noaa rows {len(climate):,} -> 2016-2025 {len(recent):,} -> one per county {len(sums):,} | crosswalk {len(walk):,} | rows in {len(base):,} '
+      f'| rows out {len(site):,} | matched {found["weather matched"]:,} ({found["weather by crosswalk"]:,} + {found["weather by code rule"]}) '
+      f'| unmatched counties {int(blank_weather.sum())} ({examples(named[blank_weather])}) | unused noaa {len(unused_codes)} ({examples(unused_codes)})')
+print('all twelve months', found['weather all months'], '| with the three core factors', found['weather and three factors'],
+      '| July 05007', found['july 05007'], '48113', found['july 48113'])
+
 print(f'qcew rows {len(sector):,} -> private county rows {len(qcew):,} | matched {found["jobs matched"]:,} | counties without a row '
       f'{found["jobs no row"]} ({examples(no_row)}) | qcew rows unused {len(unused)} ({examples(unused.area_title)})')
 print('jobs usable', found['jobs usable'], '| suppressed', found['jobs suppressed'], '| n', len(jobs), 'min', jobs.min(), 'median', jobs.median(),

@@ -5,6 +5,7 @@ Run on this computer:
 
 All scoring comes from scripts/scoring.py. This file only collects the visitor's choices and shows the results.
 """
+import hashlib
 import sys
 from pathlib import Path
 
@@ -26,20 +27,30 @@ SLIDER_HELP = {'pay': 'Higher average pay in private finance and insurance jobs 
                'rent': 'A lower median gross rent (rent plus utilities) scores better.',
                'unemp': 'A lower unemployment rate scores better.',
                'jobs': 'More existing private Finance and Insurance jobs in the county scores better. These are filled '
-                       'jobs, not job openings. Starts at 0 (not used).'}
+                       'jobs, not job openings. Starts at 0 (not used).',
+               'weather': 'A county whose 2016–2025 average for your month is closer to your target temperature scores '
+                          'better. Starts at 0 (not used).'}
 PAY = 'Finance pay 2025 ($ a year)'
 RENT = 'Median gross rent 2020–2024 ($ a month)'
 UNEMP = 'Unemployment 2023 (%)'
 JOBS = 'Finance and Insurance jobs (2025 average)'
 FIT = 'Fit score (0–100)'
-VALUE_LABEL = {'pay': PAY, 'rent': RENT, 'unemp': UNEMP, 'jobs': JOBS}
+# the weather label and AVERAGE are filled in once the visitor's target and month are known
+VALUE_LABEL = {'pay': PAY, 'rent': RENT, 'unemp': UNEMP, 'jobs': JOBS, 'weather': 'Degrees from target (°F)'}
+AVERAGE = 'Average temperature, 2016–2025 (°F)'
 NOT_AVAILABLE = 'not available'
 
 st.set_page_config(page_title='Sharkonomics', layout='wide')
 
 
+def data_version() -> str:
+    """Fingerprint of the data file and of the code that loads it."""
+    return hashlib.sha256(DATA.read_bytes() + Path(scoring.__file__).read_bytes()).hexdigest()
+
+
 @st.cache_data
-def load_table() -> pd.DataFrame:
+def load_table(version: str) -> pd.DataFrame:
+    """version changes with the data or the loader, so an updated app is never handed the old cached table."""
     return scoring.load_counties(DATA)
 
 
@@ -58,6 +69,12 @@ def missing_reason(county: pd.Series, factor: str) -> str:
         return 'suppressed by BLS' if county.finance_pay_status == 'suppressed' else 'BLS has no row for this county'
     if factor == 'rent':
         return 'the Census Bureau could not compute a median for this county'
+    if factor == 'weather':
+        if county.USPS == 'PR':
+            return 'NOAA’s county file does not cover Puerto Rico'
+        if county.USPS == 'CT':
+            return 'NOAA reports Connecticut by its former counties, not today’s planning regions'
+        return 'NOAA’s file has no temperature series for it'
     return 'no 2023 rate for this county'
 
 
@@ -75,7 +92,8 @@ def why_nothing_ranks(table: pd.DataFrame, state: str, active: list) -> list:
             detail = ' (' + ', '.join(f'{count} {"suppressed by BLS" if name == "suppressed" else "with no BLS row"}'
                                       for name, count in status.items()) + ')'
         noun = 'county has' if len(rows) == 1 else 'counties have'
-        reasons.append(f'{int(blank.sum())} of {len(rows)} {noun} no {NAMES[factor].lower()} data{detail}.')
+        what = 'temperature' if factor == 'weather' else NAMES[factor].lower()
+        reasons.append(f'{int(blank.sum())} of {len(rows)} {noun} no {what} data{detail}.')
     return reasons
 
 
@@ -102,24 +120,29 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
     # the order comes from scoring.py's ranks, which are computed before any rounding
     shown = result[result.eligible & result.in_area].sort_values(['national_rank', 'USPS', 'NAME'])
     values = table.loc[shown.index]
+    temperature = {AVERAGE: values.weather_month_average, VALUE_LABEL['weather']: values.weather_degrees_off}
     ranking = pd.DataFrame({
         **({f'Rank in {state}': shown.area_rank.astype(int)} if state else {}),
         'Nationwide rank': shown.national_rank.astype(int),
         'County': shown.NAME,
         'State': shown.USPS,
         FIT: shown.fit,
+        **(temperature if weights['weather'] else {}),  # beside the fit score while it counts, otherwise at the end
         PAY: values.finance_pay_2025,
         **({JOBS: values.finance_insurance_jobs_2025} if weights['jobs'] else {}),
         RENT: values.median_gross_rent_2020_2024,
         UNEMP: values.Unemployment_rate_2023,
+        **({} if weights['weather'] else temperature),
     })
-    formats = {FIT: '{:.2f}', **{VALUE_LABEL[f]: VALUE_FORMAT[f] for f in scoring.shown_factors(weights)}}
+    formats = {FIT: '{:.2f}', **{VALUE_LABEL[f]: VALUE_FORMAT[f] for f in scoring.shown_factors(weights)},
+               AVERAGE: '{:.2f}', VALUE_LABEL['weather']: '{:.2f}'}
     st.dataframe(ranking.style.format(formats, na_rep='no data'), hide_index=True, width='stretch', height=560)
     st.caption('Rank 1 is the best fit. The order uses unrounded scores, so two counties can show the same fit and '
                'differ in rank. Finance pay: average annual pay of all private finance and insurance jobs in the '
                'county, 2025 (BLS QCEW), not an entry-level salary. Rent: median gross rent a month (rent plus utilities), 2020–2024 '
                'five-year estimate (U.S. Census Bureau ACS). '
-               'Unemployment: annual rate, 2023 (BLS, from USDA Economic Research Service).'
+               'Unemployment: annual rate, 2023 (BLS, from USDA Economic Research Service). Temperature: the countywide '
+               'monthly mean for your month, averaged over 2016–2025 (NOAA).'
                + (' Finance and Insurance jobs: existing jobs at employers in that industry, 2025 average (BLS QCEW), not '
                   'job openings.' if weights['jobs'] else ''))
 
@@ -129,6 +152,13 @@ def chart_style() -> tuple:
     mode = 'dark' if st.context.theme.type == 'dark' else 'light'
     ink, surface = ('#fafafa', '#0e1117') if mode == 'dark' else ('#31333f', '#ffffff')
     return chart_data.COLORS[mode], ink, surface
+
+
+def weather_note(weights: dict) -> str:
+    """Names the temperature settings under a chart that draws Weather Fit."""
+    if not weights['weather']:
+        return ''
+    return f'Weather Fit uses your {scoring.MONTHS[month - 1]} target of {target}°F. '
 
 
 def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame) -> None:
@@ -174,7 +204,8 @@ def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFra
     st.altair_chart((bars + totals).properties(height=34 * count + 150), width='stretch')
     st.caption('Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. Same order and ranks '
                f'as the table. Hover a segment for the raw value. {int(result.eligible.sum()):,} of {len(table):,} '
-               f'counties have all values needed for these weights. {chart_data.source_note(weights)}')
+               f'counties have all values needed for these weights. {weather_note(weights)}'
+               f'{chart_data.source_note(weights)}')
     with st.expander('Numbers behind this chart'):
         points = data.pivot(index='position', columns='factor', values='points')[[NAMES[f] for f in used]]
         shown = counties.set_index('position')
@@ -216,11 +247,12 @@ def show_pair_chart(table: pd.DataFrame, weights: dict, result: pd.DataFrame, pi
         notes = blank.assign(note=blank.county + ': no data')
         layers.append(alt.Chart(notes).mark_text(align='left', dx=4, fontStyle='italic', color=ink).encode(
             y=y, yOffset=offset, x=alt.value(0), text='note:N'))
-    st.altair_chart(alt.layer(*layers).properties(height=480), width='stretch')
+    st.altair_chart(alt.layer(*layers).properties(height=max(480, 120 * len(factors))), width='stretch')
     no_fit = ' Every weight is 0, so there is no overall fit score or rank.' if not any(weights.values()) else ''
     st.caption(f'In each pair the top, solid bar is {first} and the faded bar is {second}. Higher is better on every '
                f'factor. {len(drawn)} of {len(data)} values are available; a missing value has no bar. Raw values and '
-               f'units are in the table above and in the hover details.{no_fit} {chart_data.source_note(weights)}')
+               f'units are in the table above and in the hover details.{no_fit} {weather_note(weights)}'
+               f'{chart_data.source_note(weights)}')
 
 
 def better_on(factor: str, values: list, names: list) -> str:
@@ -281,6 +313,11 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
         if factor == 'pay' and weights['jobs']:
             add_scores('jobs')
 
+    add(AVERAGE, [NOT_AVAILABLE if pd.isna(c.weather_month_average) else f'{c.weather_month_average:.2f}°F' for c in county])
+    add_value('weather')
+    if weights['weather']:
+        add_scores('weather')
+
     both_ranked = all(s.eligible for s in scored)
     leader = 'cannot compare'
     if both_ranked:  # exact ranks, so equal ranks mean exactly equal fit scores
@@ -305,13 +342,14 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
             if pd.isna(c[column]):
                 effect = (f'Its weight is {weights[factor]}, so this county has no fit score or rank.' if weights[factor]
                           else 'Its weight is 0, so this does not affect eligibility.')
-                what = 'finance job count' if factor == 'jobs' else NAMES[factor].lower()
+                what = {'jobs': 'finance job count', 'weather': 'average temperature'}.get(factor, NAMES[factor].lower())
                 st.info(f'{name}: {what} is not available ({missing_reason(c, factor)}). {effect}')
     st.caption('Points are weight × factor score ÷ sum of weights and add up to the fit score, apart from rounding. '
                'Finance pay is the 2025 average for all private finance and insurance jobs in the county (BLS QCEW). '
                'Rent is the median gross rent a month, 2020–2024 (U.S. Census Bureau ACS). Unemployment is the 2023 annual rate '
                '(BLS, from USDA Economic Research Service). Finance and Insurance jobs is existing employment at employers in that '
-               'industry, 2025 annual average (BLS QCEW), not job openings.')
+               'industry, 2025 annual average (BLS QCEW), not job openings. Temperature is the countywide monthly mean for '
+               'your month, averaged over 2016–2025 (NOAA); “Better” on degrees from target means closer to your target.')
     show_pair_chart(table, weights, result, picked, names)
 
 
@@ -331,8 +369,13 @@ def look_alike(result: pd.DataFrame) -> str:
 def show_methodology(table: pd.DataFrame, weights: dict) -> None:
     """How This Works. Every count, score and fit below is computed with scripts/scoring.py."""
     counts, sizes = scoring.factor_counts(table)
-    shown, size = scoring.shown_factors(weights), weights['jobs']
-    chase = {**scoring.PRESETS['Chase the Bag'], 'jobs': size}  # the worked example follows the Market Size slider
+    shown, size, heat = scoring.shown_factors(weights), weights['jobs'], weights['weather']
+    # the worked example follows the two optional sliders
+    chase = {**scoring.PRESETS['Chase the Bag'], 'jobs': size, 'weather': heat}
+    no_temperature = table.weather_noaa_code.isna()
+    temperature_gaps = table.USPS[no_temperature].value_counts()
+    elsewhere = table[no_temperature & ~table.USPS.isin(['PR', 'CT'])]
+    matched = table.weather_match.value_counts()
     example, _ = scoring.rank_counties(table, chase)
     base_example, _ = scoring.rank_counties(table, scoring.PRESETS['Chase the Bag'])
     _, all_active = scoring.rank_counties(table, {factor: int(factor in shown) for factor in scoring.FACTORS})
@@ -355,7 +398,10 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
          ['Median gross rent', 'U.S. Census Bureau, American Community Survey (ACS) five-year estimates, table B25064',
           '2020–2024', 'Median rent plus utilities, US dollars a month', 'Lower', '2026-12-11'],
          ['Unemployment', 'BLS Local Area Unemployment Statistics (LAUS), as published by the USDA Economic Research '
-          'Service', '2023 annual', 'Percent of the civilian labor force', 'Lower', '2026-11-12']],
+          'Service', '2023 annual', 'Percent of the civilian labor force', 'Lower', '2026-11-12'],
+         ['Weather Fit (optional)', 'NOAA National Centers for Environmental Information, nClimDiv county monthly average '
+          'temperature', '2016–2025, average of ten years for each month', 'Degrees Fahrenheit from your target',
+          'Closer to your target', '2026-12-11']],
         columns=['Factor', 'Publisher and dataset', 'Data period', 'Units', 'Better when', 'Downloaded']).set_index('Factor'))
     st.markdown(
         '- Finance pay and job counts: [QCEW data files](https://www.bls.gov/cew/downloadable-data-files.htm), '
@@ -369,6 +415,10 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         '(file data as of January 31, 2025), '
         '[USDA documentation](https://www.ers.usda.gov/data-products/county-level-data-sets/documentation), '
         '[BLS definition of the unemployment rate](https://www.bls.gov/opub/hom/lau/concepts.htm)\n'
+        '- Temperature: [NOAA county data files](https://www.ncei.noaa.gov/pub/data/cirs/climdiv/) '
+        '(`climdiv-tmpccy-v1.0.0-20261207`), '
+        '[record layout and state codes](https://www.ncei.noaa.gov/pub/data/cirs/climdiv/county-readme.txt), '
+        '[county code crosswalk](https://www.ncei.noaa.gov/pub/data/cirs/climdiv/county-to-climdivs.txt)\n'
         '- County names and codes: U.S. Census Bureau 2025 county gazetteer')
     st.markdown(
         'Finance pay is the average annual pay of private Finance and Insurance jobs **located in the county**. It covers '
@@ -379,30 +429,50 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         'those employers and leaves out finance roles at other employers. Compare Counties always shows the count. The '
         '**Market Size** slider starts at 0; turn it up to let the count affect the ranking.')
 
+    st.markdown(
+        '**Weather Fit** compares your target temperature with each county’s **2016–2025 average** for the month you pick. '
+        'Each year’s value is one **countywide monthly mean**: a single figure for the whole county and month, covering '
+        'days and nights. It is not an afternoon high, and towns or hills inside a county can differ. The ten values are '
+        'averaged only when all ten exist. This is not NOAA’s official 30-year normal.\n\n'
+        'How distance becomes a score:\n'
+        '1. **Degrees from target** = the county’s average minus your target, ignoring the sign.\n'
+        f"2. **Weather score** = the percent of the {sizes['weather']:,} counties with temperature data that are the same "
+        'distance from your target or farther.\n'
+        '3. Equal distances get equal scores, so 3° too warm and 3° too cool tie.\n\n'
+        'It is a preference, not a filter: no county is removed for being too hot or too cold. The **Weather Fit** '
+        'importance starts at 0. Above 0, changing the target or the month changes fit scores and ranks.')
+
     st.subheader('Your weights and the fit score')
     presets = ' and '.join(f"**{name}** sets pay {w['pay']}, rent {w['rent']}, unemployment {w['unemp']}"
                            for name, w in scoring.PRESETS.items())
     jobs_line = f"- Market Size: counties with that many jobs or fewer, out of the {sizes['jobs']:,} with a job count.\n"
+    heat_line = (f"- Weather Fit: counties at least that far from your target, out of the {sizes['weather']:,} with "
+                 'temperature data.\n')
     formula = ' + '.join(f'{name} weight × {name} score' for name in
-                         [{'pay': 'pay', 'rent': 'rent', 'unemp': 'unemployment', 'jobs': 'market size'}[f] for f in shown])
+                         [{'pay': 'pay', 'rent': 'rent', 'unemp': 'unemployment', 'jobs': 'market size',
+                           'weather': 'weather'}[f] for f in shown])
     st.markdown(
         'Each slider says how much a factor matters, from 0 (not used) to 5. A factor’s share of the result is its weight '
-        f'divided by the sum of the weights. {presets}. Both leave Market Size at 0. Moving any slider switches the preset '
-        'to Custom.\n\n'
+        f'divided by the sum of the weights. {presets}. Both leave Market Size and Weather Fit at 0. Moving any importance '
+        'slider switches the preset to Custom.\n\n'
         'Each county first gets a **factor score** from 0 to 100: the percent of counties whose value is the same as the '
         'county’s **or worse**.\n'
         f"- Pay: counties with pay at or below it, out of the {sizes['pay']:,} with pay data.\n"
         f"- Rent: counties with rent at or above it, out of the {sizes['rent']:,} with rent data.\n"
         f"- Unemployment: counties with a rate at or above it, out of the {sizes['unemp']:,} with a rate.\n"
-        f"{jobs_line if size else ''}\n"
+        f"{jobs_line if size else ''}{heat_line if heat else ''}\n"
         'Each factor uses its own group of counties, including some that cannot be ranked because another value is '
         'missing. Counties with equal values get equal scores, and all of them are counted. For example, '
         f'{int(rates.max()):,} counties share an unemployment rate of {rates.idxmax():.1f}%. The best value scores 100. The '
         'lowest score is the percent of counties tied for worst, so it is never 0. Factor scores do not change when you '
-        'move a slider or pick a state.\n\n'
+        'move an importance slider or pick a state. Only the weather score changes with your target temperature and '
+        'month.\n\n'
         f'**Fit score = ({formula}) ÷ sum of the weights.** If every weight is 0, there is no ranking.')
 
-    st.markdown('**Worked example: Dallas County, TX with Chase the Bag' + (f' plus Market Size {size}' if size else '') + '**')
+    extras = ([f'Market Size {size}'] if size else []) + (
+        [f'Weather Fit {heat} ({scoring.MONTHS[month - 1]}, {target}°F)'] if heat else [])
+    st.markdown('**Worked example: Dallas County, TX with Chase the Bag' + (f" plus {' and '.join(extras)}" if extras else '')
+                + '**')
     rows, parts, total = [], [], 0.0
     for factor in shown:
         column, better = scoring.FACTORS[factor]
@@ -423,9 +493,16 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
     st.markdown(
         'A missing value is never treated as zero. A county is left out only when it lacks a value for a factor you gave a '
         'weight above 0. A factor set to 0 leaves no one out.\n\n'
-        f"**Example, with all {'four' if size else 'three'} factors active:** {all_active['ranked_nationwide']:,} of "
-        f"{len(table):,} counties can be "
-        'ranked. The count changes when you turn a factor on or off.')
+        f"**Example, with all {({3: 'three', 4: 'four', 5: 'five'})[len(shown)]} factors active:** "
+        f"{all_active['ranked_nationwide']:,} of {len(table):,} counties can be "
+        'ranked. The count changes when you turn a factor on or off.\n\n'
+        f"**Temperature coverage:** {int(no_temperature.sum())} of {len(table):,} counties have none: "
+        f"{int(temperature_gaps.get('PR', 0))} in Puerto Rico (NOAA’s county file does not cover it), "
+        f"{int(temperature_gaps.get('CT', 0))} Connecticut planning regions (NOAA uses the former counties) and "
+        f"{', '.join(elsewhere.NAME + ', ' + elsewhere.USPS)}. With Weather Fit above 0 they are left out; at 0 nothing "
+        f"changes. Counties are matched by code: {int(matched.get('NOAA crosswalk', 0)):,} with NOAA’s crosswalk and "
+        f"{int(matched.get('NOAA county code rule', 0))} with NOAA’s county code rule (30 in Alaska, 5 in Hawaii, and one "
+        'each in Louisiana, Virginia and Washington).')
 
     st.subheader('Nationwide rank and state rank')
     st.markdown(
@@ -437,7 +514,8 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
 
     st.subheader('Read the results with care')
     st.markdown(
-        '- **The years differ.** Pay is from 2025, rent is a 2020–2024 five-year estimate and unemployment is from 2023. '
+        '- **The years differ.** Pay is from 2025, rent is a 2020–2024 five-year estimate, unemployment is from 2023 and '
+        'temperature is a 2016–2025 average. '
         'Later revisions by the publishers are not included.\n'
         '- **Pay is an industry average.** It includes bonuses and similar pay, and a few very high earners can raise it. '
         'It leaves out government and self-employed work, and finance roles at companies in other industries.\n'
@@ -458,13 +536,15 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         '- **Much is not measured.** Taxes, home prices, other living costs, commuting and safety are not included.')
 
 
-table = load_table()
+table = load_table(data_version())
 county_names = dict(zip(table.GEOID, table.NAME + ', ' + table.USPS))
 if 'preset' not in st.session_state:
     st.session_state.preset = next(iter(scoring.PRESETS))
     apply_preset()
 for key, geoid in DEFAULT_COUNTIES.items():
     st.session_state.setdefault(key, geoid)
+st.session_state.setdefault('weather_target', scoring.DEFAULT_TARGET)
+st.session_state.setdefault('weather_month', scoring.DEFAULT_MONTH)
 
 st.title('Sharkonomics')
 st.subheader('Where should a finance graduate live?')
@@ -474,6 +554,17 @@ weights = {}
 for column, factor in zip(st.columns(len(scoring.FACTORS)), scoring.FACTORS):
     weights[factor] = column.slider(f'{NAMES[factor]} importance', 0, 5, key=f'weight_{factor}',
                                     on_change=mark_custom, help=SLIDER_HELP[factor])
+
+with st.container(border=True):
+    st.markdown('**Weather Fit**: your ideal temperature. Raise **Weather Fit importance** above to let it affect the '
+                'ranking.')
+    target = st.slider('Target average temperature (°F)', *scoring.TARGET_RANGE, key='weather_target')
+    month = st.select_slider('Month', options=list(range(1, 13)), format_func=lambda m: scoring.MONTHS[m - 1],
+                             key='weather_month')
+table = scoring.with_weather(table, target, month)
+VALUE_LABEL['weather'] = f'Degrees from {target}°F'
+AVERAGE = f'{scoring.MONTHS[month - 1]} average, 2016–2025 (°F)'
+
 choice = st.selectbox('State', [NATIONWIDE, *sorted(table.USPS.unique())], key='state')
 state = None if choice == NATIONWIDE else choice
 

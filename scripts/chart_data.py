@@ -8,23 +8,27 @@ import pandas as pd
 
 import scoring
 
-NAMES = {'pay': 'Finance pay', 'rent': 'Median gross rent', 'unemp': 'Unemployment', 'jobs': 'Market Size'}
-VALUE_FORMAT = {'pay': '${:,.0f}', 'rent': '${:,.0f}', 'unemp': '{:.1f}%', 'jobs': '{:,.0f}'}
+NAMES = {'pay': 'Finance pay', 'rent': 'Median gross rent', 'unemp': 'Unemployment', 'jobs': 'Market Size',
+         'weather': 'Weather Fit'}
+VALUE_FORMAT = {'pay': '${:,.0f}', 'rent': '${:,.0f}', 'unemp': '{:.1f}%', 'jobs': '{:,.0f}', 'weather': '{:.2f}°F'}
 VALUE_WITH_UNIT = {'pay': '${:,.0f} a year (2025)', 'rent': '${:,.0f} a month (2020–2024)', 'unemp': '{:.1f}% (2023)',
-                   'jobs': '{:,.0f} Finance and Insurance jobs (2025 average)'}
-# One color per factor in both charts: the first four slots of a colorblind-safe categorical palette, in order
-COLORS = {'light': {'pay': '#257de0', 'rent': '#f47230', 'unemp': '#00b894', 'jobs': '#f2a600'},
-          'dark': {'pay': '#338ced', 'rent': '#e76624', 'unemp': '#00a888', 'jobs': '#d28e05'}}
+                   'jobs': '{:,.0f} Finance and Insurance jobs (2025 average)', 'weather': '{:.2f}°F from your target'}
+# One color per factor in both charts: the first five slots of a colorblind-safe categorical palette, in order
+COLORS = {'light': {'pay': '#257de0', 'rent': '#f47230', 'unemp': '#00b894', 'jobs': '#f2a600', 'weather': '#ee7fac'},
+          'dark': {'pay': '#338ced', 'rent': '#e76624', 'unemp': '#00a888', 'jobs': '#d28e05', 'weather': '#e24d8b'}}
 SOURCE_NOTE = ('Sources: finance pay, BLS QCEW 2025 annual averages (downloaded 2026-12-10); median gross rent, '
                'U.S. Census Bureau ACS 2020–2024 five-year estimates, table B25064 (downloaded 2026-12-11); unemployment, '
                'BLS LAUS 2023 annual rate via USDA ERS (downloaded 2026-11-12).')
 
 
 def source_note(weights: dict) -> str:
-    """The chart source line; it names the job counts only when Market Size is drawn."""
-    if not weights['jobs']:
-        return SOURCE_NOTE
-    return SOURCE_NOTE.replace('finance pay, BLS QCEW', 'finance pay and Finance and Insurance jobs, BLS QCEW')
+    """The chart source line; it names job counts and temperatures only when those factors are drawn."""
+    note = SOURCE_NOTE
+    if weights['jobs']:
+        note = note.replace('finance pay, BLS QCEW', 'finance pay and Finance and Insurance jobs, BLS QCEW')
+    if weights['weather']:
+        note = note[:-1] + '; temperature, NOAA NCEI nClimDiv county monthly averages, 2016–2025 (downloaded 2026-12-11).'
+    return note
 
 TOP_COLUMNS = ['position', 'GEOID', 'county', 'state', 'nationwide_rank', 'state_rank', 'label', 'factor_key', 'factor',
                'weight', 'value', 'value_text', 'factor_score', 'points', 'start', 'end', 'fit']

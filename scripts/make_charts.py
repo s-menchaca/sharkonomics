@@ -3,6 +3,8 @@
 Run from the project folder (needs matplotlib, which the website itself does not use):
     .venv\\Scripts\\python.exe scripts\\make_charts.py
 Add --market-size N (1 to 5) to save a second pair, with that Market Size weight, named *_marketsizeN.
+Add --weather N (1 to 5) for a pair with Weather Fit at that weight, with --target F (default 65) and --month M
+(1 to 12, default 7), named *_weatherN_<target>F_<month>.
 
 Fixed settings, so the files can be reproduced:
     preset    Chase the Bag (pay 5, rent 2, unemployment 1)
@@ -29,15 +31,23 @@ OUT = ROOT / 'output' / 'charts'
 PRESET = 'Chase the Bag'
 COMPARE = ['05007', '48113']
 COLORS = chart_data.COLORS['light']
+TARGET, MONTH = scoring.DEFAULT_TARGET, scoring.DEFAULT_MONTH
+
+
+def option(name: str, default: int) -> int:
+    return int(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
 
 
 def settings(weights: dict) -> str:
     extra = f", Market Size {weights['jobs']}" if weights['jobs'] else ''
+    if weights['weather']:
+        extra += f", Weather Fit {weights['weather']} for {scoring.MONTHS[MONTH - 1]} with a {TARGET}°F target"
     return f'Settings: {PRESET} (pay 5, rent 2, unemployment 1{extra}), nationwide.'
 
 
 def suffix(weights: dict) -> str:
-    return f"_marketsize{weights['jobs']}" if weights['jobs'] else ''
+    size = f"_marketsize{weights['jobs']}" if weights['jobs'] else ''
+    return size + (f"_weather{weights['weather']}_{TARGET}F_{MONTH:02d}" if weights['weather'] else '')
 
 
 def finish(fig, ax, caption: str, path: Path) -> None:
@@ -77,7 +87,7 @@ def top_chart(table, result, weights) -> None:
     ax.set_xlabel('Fit score (points out of 100)')
     ax.set_ylabel('County (nationwide rank)')
     ax.set_title(f'Top {len(counties)} counties: where the fit score comes from', loc='left', pad=28)
-    ax.legend(title=None, loc='lower left', bbox_to_anchor=(0, 1.0), ncols=4, frameon=False)
+    ax.legend(title=None, loc='lower left', bbox_to_anchor=(0, 1.0), ncols=5, frameon=False)
     finish(fig, ax, f'{settings(weights)} Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. '
                     f'{int(result.eligible.sum()):,} of {len(table):,} counties have all values needed. '
                     f'{chart_data.source_note(weights)}', OUT / f'sharkonomics_top10{suffix(weights)}.png')
@@ -106,7 +116,7 @@ def compare_chart(table, result, weights) -> None:
     ax.set_ylabel('Factor (weight)')
     ax.set_title(f'Factor scores before weighting: {names[COMPARE[0]]} and {names[COMPARE[1]]}', loc='left', pad=46)
     handles = [Patch(color=COLORS[f], label=chart_data.NAMES[f]) for f in scoring.shown_factors(weights)]
-    first = ax.legend(handles=handles, loc='lower left', bbox_to_anchor=(0, 1.065), ncols=4, frameon=False)
+    first = ax.legend(handles=handles, loc='lower left', bbox_to_anchor=(0, 1.065), ncols=len(handles), frameon=False)
     ax.add_artist(first)
     ax.legend(handles=[Patch(color='#555555', alpha=a, label=names[g]) for g, a in zip(COMPARE, (1.0, 0.45))],
               loc='lower left', bbox_to_anchor=(0, 1.0), ncols=2, frameon=False)
@@ -120,9 +130,10 @@ def compare_chart(table, result, weights) -> None:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    table = scoring.load_counties(ROOT / 'data_clean' / 'sharkonomics_counties.csv')
-    size = int(sys.argv[sys.argv.index('--market-size') + 1]) if '--market-size' in sys.argv else 0
-    weights = {**scoring.PRESETS[PRESET], 'jobs': size}
+    global TARGET, MONTH
+    TARGET, MONTH = option('--target', scoring.DEFAULT_TARGET), option('--month', scoring.DEFAULT_MONTH)
+    table = scoring.with_weather(scoring.load_counties(ROOT / 'data_clean' / 'sharkonomics_counties.csv'), TARGET, MONTH)
+    weights = {**scoring.PRESETS[PRESET], 'jobs': option('--market-size', 0), 'weather': option('--weather', 0)}
     result, _ = scoring.rank_counties(table, weights)
     top_chart(table, result, weights)
     compare_chart(table, result, weights)
