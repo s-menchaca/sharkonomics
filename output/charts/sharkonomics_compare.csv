@@ -1,0 +1,7 @@
+factor,weight,order,GEOID,county,value,value_text,factor_score
+Finance pay,5,1,05007,"Benton County, AR",96387.0,"$96,387 a year (2025)",83.54978354978356
+Finance pay,5,2,48113,"Dallas County, TX",154147.0,"$154,147 a year (2025)",97.44195198740653
+Median gross rent,2,1,05007,"Benton County, AR",1277.0,"$1,277 a month (2020–2024)",13.934681181959565
+Median gross rent,2,2,48113,"Dallas County, TX",1565.0,"$1,565 a month (2020–2024)",6.531881804043546
+Unemployment,1,1,05007,"Benton County, AR",2.4,2.4% (2023),89.72602739726027
+Unemployment,1,2,48113,"Dallas County, TX",3.8,3.8% (2023),38.57409713574097

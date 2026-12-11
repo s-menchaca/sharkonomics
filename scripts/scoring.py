@@ -1,0 +1,254 @@
+"""Sharkonomics scoring rules (FINN 43203 capstone: Where should a finance graduate live?)
+
+Rules approved 2026-12-10; the rent measure changed to Census median gross rent on 2026-12-11.
+Change these rules only with the project owner's approval.
+
+DATA
+  data_clean/sharkonomics_counties.csv, one row per county, key GEOID as five-character text.
+    pay    finance_pay_2025             average annual pay, private Finance and Insurance, 2025   higher is better
+    rent   median_gross_rent_2020_2024  median gross rent a month, ACS 2020-2024, B25064      lower is better
+    unemp  Unemployment_rate_2023       unemployment rate, 2023, percent                          lower is better
+
+FACTOR SCORES (0 to 100)
+  score = 100 x (counties in the pool with the same value as this county or a worse one) / (pool size)
+  Worse means lower pay, higher rent or higher unemployment. Counting "at or worse" is an explicit choice for this
+  capstone. These are factor scores, not a percentile that counts only values strictly below.
+  Pool: every county with a value for that factor (Puerto Rico included), whether or not it can be ranked.
+  Ties: counties with equal values get the same score, and the count includes all of them.
+  The best value scores 100. The lowest possible score is 100 x (counties tied at the worst value) / (pool size):
+  it is never 0, and it is higher when more counties tie for worst.
+  Factor scores do not change when the weights or the state filter change.
+
+WEIGHTS AND FIT SCORE
+  Each weight is a whole number from 0 to 5.
+  fit = sum(weight x factor score) / sum(weights). A factor's contribution is weight x factor score / sum(weights).
+  A factor with weight 0 contributes nothing, and a county missing it is not left out for that reason.
+  If every weight is 0 there is no ranking, and the visitor is asked to choose at least one factor.
+
+MISSING VALUES
+  A blank is never zero. A county missing any factor that has a positive weight gets no fit score and no rank, and
+  is counted as left out for missing data. That is different from being outside the selected state.
+
+RANKS
+  Computed on exact fit scores before any rounding. Rounding is for display only, so two counties can show the same
+  one-decimal fit and still have different ranks.
+  Rank 1 is the highest fit. Exactly equal fits share a rank, and the next rank is skipped (1, 2, 2, 4).
+  The state filter never changes a fit score or a nationwide rank. It adds a rank within the selected state.
+
+Run `python scripts/scoring.py` to check these rules against the approved examples. It reads the table and writes
+nothing.
+"""
+import math
+import sys
+from fractions import Fraction
+from itertools import combinations
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+TABLE = Path(__file__).resolve().parent.parent / 'data_clean' / 'sharkonomics_counties.csv'
+FACTORS = {'pay': ('finance_pay_2025', 'higher'),
+           'rent': ('median_gross_rent_2020_2024', 'lower'),
+           'unemp': ('Unemployment_rate_2023', 'lower')}
+PRESETS = {'Chase the Bag': {'pay': 5, 'rent': 2, 'unemp': 1},
+           'Save on Rent': {'pay': 2, 'rent': 5, 'unemp': 1}}
+NO_FACTOR_MESSAGE = 'Choose at least one factor.'
+
+
+def load_counties(path=TABLE) -> pd.DataFrame:
+    table = pd.read_csv(path, dtype={'GEOID': str})
+    if not (table.GEOID.str.fullmatch(r'\d{5}').all() and table.GEOID.is_unique):
+        raise ValueError('GEOID must be unique five-character text')
+    rate = table.Unemployment_rate_2023
+    if ((rate - rate.round(1)).abs() > 1e-9).any():
+        raise ValueError('unemployment rates are expected to have one decimal')
+    table['Unemployment_rate_2023'] = rate.round(1)  # removes floating-point noise so equal rates tie
+    return table
+
+
+def factor_counts(table: pd.DataFrame):
+    """For each factor: each county's count of pool counties at or worse (blank without a value), and the pool size."""
+    counts, sizes = {}, {}
+    for factor, (column, better) in FACTORS.items():
+        values = table[column]
+        pool = np.sort(values.dropna().to_numpy())
+        if better == 'higher':
+            at_or_worse = np.searchsorted(pool, values, side='right')
+        else:
+            at_or_worse = len(pool) - np.searchsorted(pool, values, side='left')
+        counts[factor] = pd.Series(at_or_worse, index=table.index).where(values.notna())
+        sizes[factor] = len(pool)
+    return counts, sizes
+
+
+def rank_counties(table: pd.DataFrame, weights: dict, state: str | None = None):
+    """Score and rank every county. Returns (one row per county, summary counts)."""
+    if set(weights) != set(FACTORS) or any(type(w) is not int or not 0 <= w <= 5 for w in weights.values()):
+        raise ValueError(f'weights must give each of {list(FACTORS)} a whole number from 0 to 5')
+    if state is not None and state not in set(table.USPS):
+        raise ValueError(f'unknown state: {state}')
+    counts, sizes = factor_counts(table)
+    active = [f for f in FACTORS if weights[f] > 0]
+    total = sum(weights.values())
+
+    out = table[['GEOID', 'NAME', 'USPS']].copy()
+    for f in FACTORS:
+        out[f'score_{f}'] = 100 * counts[f] / sizes[f]
+    out['in_area'] = True if state is None else table.USPS == state
+    blank = {f: table[FACTORS[f][0]].isna() for f in active}
+    out['missing'] = [', '.join(f for f in active if blank[f].iat[i]) for i in range(len(table))]
+    out['eligible'] = (out.missing == '') & bool(active)
+    eligible = out.eligible
+    for f in FACTORS:
+        out[f'contribution_{f}'] = (weights[f] * out[f'score_{f}'] / total if weights[f] else 0.0) if total else np.nan
+        out[f'contribution_{f}'] = out[f'contribution_{f}'].where(eligible)
+    out['fit'] = out['national_rank'] = out['area_rank'] = np.nan
+
+    if active:
+        # whole-number key proportional to the exact fit score, so ranking involves no rounding at all
+        common = math.lcm(*(sizes[f] for f in active))
+        key = sum(weights[f] * counts[f][eligible].astype('int64') * (common // sizes[f]) for f in active)
+        out.loc[eligible, 'fit'] = 100 * key / (common * total)
+        out.loc[eligible, 'national_rank'] = key.rank(ascending=False, method='min')
+        shown = key[out.in_area[eligible]]
+        out.loc[shown.index, 'area_rank'] = shown.rank(ascending=False, method='min')
+
+    inside, ranked = out.in_area, eligible
+    summary = {'message': '' if active else NO_FACTOR_MESSAGE,
+               'ranked_nationwide': int(ranked.sum()),
+               'ranked_in_area': int((ranked & inside).sum()),
+               'missing_in_area': int((~ranked & inside).sum()) if active else 0,
+               'ranked_outside_area': int((ranked & ~inside).sum()),
+               'missing_outside_area': int((~ranked & ~inside).sum()) if active else 0}
+    return out, summary
+
+
+def run_checks() -> int:
+    """Compare the rules with the approved examples. Returns the number of differences."""
+    table = load_counties()
+    failures = []
+    passed = 0
+
+    def check(name, expected, found):
+        nonlocal passed
+        if expected == found:
+            passed += 1
+        else:
+            failures.append(f'{name}: expected {expected}, found {found}')
+
+    row = lambda result, geoid: result.loc[result.GEOID == geoid].iloc[0]
+    one = lambda value: f'{value:.1f}'
+    counts, sizes = factor_counts(table)
+
+    # pools, factor scores and ties
+    check('pool sizes', {'pay': 2541, 'rent': 3215, 'unemp': 3212}, sizes)
+    for geoid, raw, count, score in (('05007', (96387, 1277, 2.4), (2123, 448, 2882), ('83.5', '13.9', '89.7')),
+                                     ('48113', (154147, 1565, 3.8), (2476, 210, 1239), ('97.4', '6.5', '38.6'))):
+        i = table.index[table.GEOID == geoid][0]
+        check(f'{geoid} raw values', raw, (round(table.finance_pay_2025[i]), round(table.median_gross_rent_2020_2024[i]),
+                                          float(table.Unemployment_rate_2023[i])))
+        check(f'{geoid} counties at or worse', count, tuple(int(counts[f][i]) for f in FACTORS))
+        check(f'{geoid} factor scores', score, tuple(one(100 * counts[f][i] / sizes[f]) for f in FACTORS))
+    ties = []
+    for f, (column, better) in FACTORS.items():
+        has = table[column].notna()
+        values = table.loc[has, column].to_numpy()
+        plain = ((values[None, :] <= values[:, None]) if better == 'higher' else (values[None, :] >= values[:, None])).sum(axis=1)
+        check(f'{f} counts match the plain definition', True, bool((plain == counts[f][has].to_numpy()).all()))
+        check(f'{f} equal values get equal scores', 1, int(counts[f][has].groupby(table.loc[has, column]).nunique().max()))
+        worst = values.min() if better == 'higher' else values.max()
+        best = values.max() if better == 'higher' else values.min()
+        tied_worst = int((values == worst).sum())
+        check(f'{f} lowest score is tied-at-worst over pool', tied_worst, int(counts[f][has].min()))
+        check(f'{f} best score is 100', sizes[f], int(counts[f][has].max()))
+        shared = pd.Series(values).value_counts()
+        ties.append(f'  {f}: worst value {worst:,.1f} held by {tied_worst}, lowest score {100 * tied_worst / sizes[f]:.3f}; '
+                    f'best value held by {int((values == best).sum())}; largest tie {int(shared.max())} counties at {shared.idxmax():,.1f}')
+
+    # presets, nationwide
+    expected = {'Chase the Bag': {'05007': ('66.9', 380, ('52.2', '3.5', '11.2')), '48113': ('67.4', 342, ('60.9', '1.6', '4.8'))},
+                'Save on Rent': {'05007': ('40.8', 1618, ('20.9', '8.7', '11.2')), '48113': ('33.3', 2147, ('24.4', '4.1', '4.8'))}}
+    results = {}
+    for preset, weights in PRESETS.items():
+        result, summary = rank_counties(table, weights)
+        results[preset] = result
+        check(f'{preset} eligible, left out', (2534, 688), (summary['ranked_nationwide'], summary['missing_in_area']))
+        for geoid, (fit, rank, parts) in expected[preset].items():
+            r = row(result, geoid)
+            check(f'{preset} {geoid} fit, rank', (fit, rank), (one(r.fit), int(r.national_rank)))
+            check(f'{preset} {geoid} contributions', parts, tuple(one(r[f'contribution_{f}']) for f in FACTORS))
+        e = result.eligible
+        gap = (result.loc[e, [f'contribution_{f}' for f in FACTORS]].sum(axis=1) - result.fit[e]).abs().max()
+        check(f'{preset} contributions add to the fit', True, bool(gap < 1e-9))
+        check(f'{preset} unranked counties have no fit or rank', 0, int(result.loc[~e, ['fit', 'national_rank', 'area_rank']].notna().sum().sum()))
+        exact = {i: sum(Fraction(weights[f] * int(counts[f][i]), sizes[f]) for f in FACTORS) for i in result.index[e]}
+        order = sorted(exact.values(), reverse=True)
+        first = {}
+        for position, value in enumerate(order, start=1):
+            first.setdefault(value, position)
+        check(f'{preset} ranks match exact fractions', True, all(first[v] == result.national_rank[i] for i, v in exact.items()))
+    check('both presets rank the same counties', True,
+          bool((results['Chase the Bag'].eligible == results['Save on Rent'].eligible).all()))
+
+    # Texas only: scores, fits and nationwide ranks stay put
+    for preset, rank_tx, rank_us, fit in (('Chase the Bag', 16, 342, '67.4'), ('Save on Rent', 128, 2147, '33.3')):
+        result, summary = rank_counties(table, PRESETS[preset], state='TX')
+        r = row(result, '48113')
+        check(f'{preset} Dallas Texas rank, nationwide rank, fit', (rank_tx, rank_us, fit), (int(r.area_rank), int(r.national_rank), one(r.fit)))
+        check(f'{preset} Texas ranked, left out, hidden elsewhere', (193, 61, 2341),
+              (summary['ranked_in_area'], summary['missing_in_area'], summary['ranked_outside_area']))
+        same = ['fit', 'national_rank'] + [f'score_{f}' for f in FACTORS]
+        check(f'{preset} state filter changes no score, fit or nationwide rank', True, result[same].equals(results[preset][same]))
+    check('factor scores are the same under both presets', True,
+          results['Chase the Bag'][[f'score_{f}' for f in FACTORS]].equals(results['Save on Rent'][[f'score_{f}' for f in FACTORS]]))
+    check('areas with no ranked county', ['CT', 'DC'],
+          sorted(set(table.USPS) - set(results['Chase the Bag'].USPS[results['Chase the Bag'].eligible])))
+
+    # zero weights and missing values
+    pools = {('pay',): 2541, ('rent',): 3215, ('unemp',): 3212, ('pay', 'rent'): 2541, ('pay', 'unemp'): 2534,
+             ('rent', 'unemp'): 3205, ('pay', 'rent', 'unemp'): 2534}
+    for size in (1, 2, 3):
+        for combo in combinations(FACTORS, size):
+            _, summary = rank_counties(table, {f: 1 if f in combo else 0 for f in FACTORS})
+            check(f'pool with {"+".join(combo)}', (pools[combo], 3222 - pools[combo]),
+                  (summary['ranked_nationwide'], summary['missing_in_area']))
+    off, summary = rank_counties(table, {'pay': 5, 'rent': 0, 'unemp': 1})
+    check('rent off pool', 2534, summary['ranked_nationwide'])
+    for geoid, fit, rank in (('48113', '87.6', 168), ('05007', '84.6', 268)):
+        check(f'rent off {geoid} fit, rank', (fit, rank), (one(row(off, geoid).fit), int(row(off, geoid).national_rank)))
+    check('zero-weight factor contributes nothing', 0.0, float(off.contribution_rent[off.eligible].abs().max()))
+    no_rent = table.assign(median_gross_rent_2020_2024=np.nan)
+    again, _ = rank_counties(no_rent, {'pay': 5, 'rent': 0, 'unemp': 1})
+    check('blanking a zero-weight column changes no fit or rank', True,
+          again[['fit', 'national_rank']].equals(off[['fit', 'national_rank']]))
+    dc_on, _ = rank_counties(table, PRESETS['Chase the Bag'])
+    dc_off, _ = rank_counties(table, {'pay': 0, 'rent': 2, 'unemp': 1})
+    check('DC with pay weighted: left out for', (False, 'pay'), (bool(row(dc_on, '11001').eligible), row(dc_on, '11001').missing))
+    check('DC with pay at zero: ranked', True, bool(row(dc_off, '11001').eligible))
+    none, summary = rank_counties(table, {'pay': 0, 'rent': 0, 'unemp': 0}, state='TX')
+    check('all weights zero: message', NO_FACTOR_MESSAGE, summary['message'])
+    check('all weights zero: nothing ranked or counted as missing', (0, 0, 0),
+          (summary['ranked_nationwide'], summary['missing_in_area'], int(none[['fit', 'national_rank', 'area_rank']].notna().sum().sum())))
+    for bad in ({'pay': 6, 'rent': 0, 'unemp': 0}, {'pay': -1, 'rent': 1, 'unemp': 1}, {'pay': 2.5, 'rent': 1, 'unemp': 1}, {'pay': 1}):
+        try:
+            rank_counties(table, bad)
+            check(f'weights {bad} rejected', True, False)
+        except ValueError:
+            check(f'weights {bad} rejected', True, True)
+
+    print(f'checks passed: {passed} | differences: {len(failures)}')
+    for line in failures:
+        print('  DIFFERS', line)
+    print('ties by factor:')
+    print('\n'.join(ties))
+    for preset, result in results.items():
+        fit = result.fit[result.eligible]
+        shown = fit.map(one)
+        print(f'{preset}: counties sharing an exact fit {int(fit.round(12).duplicated(keep=False).sum())} | '
+              f'sharing a displayed one-decimal fit {int(shown.duplicated(keep=False).sum())} of {len(fit)}')
+    return len(failures)
+
+
+if __name__ == '__main__':
+    sys.exit(1 if run_checks() else 0)

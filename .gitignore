@@ -1,0 +1,23 @@
+# Only the files listed below are published. Everything else in this folder stays on this computer.
+*
+
+!.gitignore
+!README.md
+!app.py
+!requirements.txt
+
+!scripts/
+!scripts/scoring.py
+!scripts/chart_data.py
+!scripts/make_charts.py
+!scripts/build_site_data.py
+
+!data_clean/
+!data_clean/sharkonomics_counties.csv
+
+!output/
+!output/charts/
+!output/charts/sharkonomics_top10.png
+!output/charts/sharkonomics_top10.csv
+!output/charts/sharkonomics_compare.png
+!output/charts/sharkonomics_compare.csv
