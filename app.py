@@ -22,7 +22,8 @@ from chart_data import NAMES, VALUE_FORMAT  # noqa: E402
 DATA = ROOT / 'data_clean' / 'sharkonomics_counties.csv'
 NATIONWIDE = 'Nationwide'
 CUSTOM = 'Custom'
-DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113'}  # Benton County, AR and Dallas County, TX
+DEFAULT_COUNTIES = {'county_a': '05007', 'county_b': '48113',  # Benton County, AR and Dallas County, TX
+                    'whatif_county': '48113'}
 SLIDER_HELP = {'pay': 'Higher average pay in private finance and insurance jobs scores better.',
                'rent': 'A lower median gross rent (rent plus utilities) scores better.',
                'unemp': 'A lower unemployment rate scores better.',
@@ -353,6 +354,152 @@ def show_comparison(table: pd.DataFrame, weights: dict, state, result: pd.DataFr
     show_pair_chart(table, weights, result, picked, names)
 
 
+def reset_what_if() -> None:
+    """Make the What If? trial a fresh copy of the current choices."""
+    *weights, target, month = st.session_state.whatif_basis
+    for factor, weight in zip(scoring.FACTORS, weights):
+        st.session_state[f'whatif_weight_{factor}'] = weight
+    st.session_state.whatif_target = target
+    st.session_state.whatif_month = month
+
+
+def scenario(table: pd.DataFrame, weights: dict, target: int, month: int, state, geoid: str) -> dict:
+    """One side of What If?: the county's results under one set of choices, all from scripts/scoring.py."""
+    scored = scoring.with_weather(table, target, month)
+    result, _ = scoring.rank_counties(scored, weights, state)
+    i = scored.index[scored.GEOID == geoid][0]
+    return {'weights': weights, 'target': target, 'month': month, 'county': scored.loc[i], 'row': result.loc[i],
+            'nationwide': set(result.GEOID[result.eligible]),
+            'area': set(result.GEOID[result.eligible & result.in_area])}
+
+
+def movement(before: float, after: float) -> str:
+    places = int(before - after)
+    if not places:
+        return 'no change'
+    return f"{'up' if places > 0 else 'down'} {abs(places):,} {'place' if abs(places) == 1 else 'places'}"
+
+
+def show_what_if(table: pd.DataFrame, weights: dict, target: int, month: int, state, names: dict) -> None:
+    """Current choices beside a trial copy. The trial has its own widgets and changes nothing else on the page."""
+    st.header('What If?')
+    st.caption('Pick a county and try different importance weights, target temperature or month. Nothing here changes '
+               'your preferences above or your Compare Counties picks.')
+    geoid = st.selectbox('County to test', sorted(names, key=names.get), format_func=names.get, key='whatif_county')
+    name = names[geoid]
+
+    # the trial starts as a copy of the current choices, and starts over when they change
+    basis = (*weights.values(), target, month)
+    if st.session_state.get('whatif_basis') != basis:
+        st.session_state.whatif_basis = basis
+        reset_what_if()
+
+    left, right = st.columns(2)
+    with left.container(border=True):
+        st.markdown('**Current choices**')
+        st.markdown('\n'.join(f'- {NAMES[f]} importance: **{w}**' for f, w in weights.items())
+                    + f'\n- Target temperature: **{target}°F**\n- Month: **{scoring.MONTHS[month - 1]}**'
+                    + f'\n- State filter: **{state or NATIONWIDE}** (used on both sides)')
+        st.caption('Change these with the controls at the top of the page.')
+    with right.container(border=True):
+        st.markdown('**Try a change**')
+        trial_weights = {f: st.slider(f'{NAMES[f]} importance (trial)', 0, 5, key=f'whatif_weight_{f}')
+                         for f in scoring.FACTORS}
+        trial_target = st.slider('Target average temperature (°F, trial)', *scoring.TARGET_RANGE, key='whatif_target')
+        trial_month = st.select_slider('Month (trial)', options=list(range(1, 13)),
+                                       format_func=lambda m: scoring.MONTHS[m - 1], key='whatif_month')
+        st.button('Reset to current choices', on_click=reset_what_if)
+
+    sides = {'Current choices': scenario(table, weights, target, month, state, geoid),
+             'Try a change': scenario(table, trial_weights, trial_target, trial_month, state, geoid)}
+    now, trial = sides.values()
+    both_ranked = bool(now['row'].eligible and trial['row'].eligible)
+
+    for label, side in sides.items():
+        if not any(side['weights'].values()):
+            st.warning(f'{label}: every importance is 0, so no county is ranked. Choose at least one factor.')
+        elif not side['row'].eligible:
+            reasons = []
+            for factor in side['row'].missing.split(', '):
+                what = {'jobs': 'finance job count', 'weather': 'average temperature'}.get(factor, NAMES[factor].lower())
+                reasons.append(f'no {what} data ({missing_reason(side["county"], factor)}) while its importance is '
+                               f'{side["weights"][factor]}')
+            st.warning(f'{label}: {name} is not ranked. It has ' + ' and '.join(reasons) + '.')
+
+    # each scope is a pool of its own: nationwide, and the filtered state when the county is in it
+    scopes = [('nationwide', 'nationwide', 'national_rank')]
+    if state and now['row'].in_area:
+        scopes.insert(0, (f'in {state}', 'area', 'area_rank'))
+    elif state:
+        st.info(f'{name} is outside your {state} filter, so it has no rank in {state}. The nationwide rank is shown.')
+    for where, pool, column in scopes:
+        a, b = now[pool], trial[pool]
+        if a == b:
+            if both_ranked:
+                before, after = int(now['row'][column]), int(trial['row'][column])
+                moved = (f'stays at #{before:,} {where}' if before == after
+                         else f'moves {movement(before, after)} {where}, from #{before:,} to #{after:,}')
+                st.markdown(f'**{name} {moved}**, among the same {len(a):,} counties.')
+        elif any(now['weights'].values()) and any(trial['weights'].values()):
+            ranks = (f' {name} is #{int(now["row"][column]):,} of {len(a):,} with current choices and '
+                     f'#{int(trial["row"][column]):,} of {len(b):,} with your change.' if both_ranked else '')
+            st.info(f'**The pool of ranked counties changed {where}:** {len(a):,} with current choices and {len(b):,} '
+                    f'with your change ({len(a - b):,} drop out, {len(b - a):,} come in).{ranks} A county is ranked only '
+                    'if it has data for every factor with an importance above 0. The two ranks are positions in '
+                    'different groups, so no rank movement is shown.')
+
+    rows = []
+
+    def add(measure: str, cells: list, change: str = '') -> None:
+        rows.append([measure, *cells, change])
+
+    def change(values: list, ok: bool) -> str:
+        if not ok:
+            return ''
+        # the difference between the two numbers as shown, so the row adds up for the reader
+        difference = round(float(values[1]), 2) - round(float(values[0]), 2)
+        return 'no change' if abs(difference) < 0.005 else f'{difference:+.2f}'
+
+    def add_rank(title: str, pool: str, column: str) -> None:
+        cells = []
+        for side in sides.values():
+            row = side['row']
+            cells.append(f'outside your {state} filter' if pool == 'area' and not row.in_area
+                         else f'#{int(row[column]):,}' if row.eligible else 'not ranked')
+        comparable = both_ranked and now[pool] == trial[pool] and (pool != 'area' or now['row'].in_area)
+        moved = (movement(now['row'][column], trial['row'][column]) if comparable
+                 else 'pool changed' if now[pool] != trial[pool] else '')
+        add(title, cells, moved)
+        counted = 'Counties ranked in ' + state if pool == 'area' else 'Counties ranked nationwide'
+        add(counted, [f'{len(side[pool]):,}' for side in sides.values()],
+            'same counties' if now[pool] == trial[pool] else 'different counties')
+
+    add('Month and target',
+        [f'{scoring.MONTHS[side["month"] - 1]}, {side["target"]}°F' for side in sides.values()])
+    fits = [side['row'].fit for side in sides.values()]
+    add(FIT, [f'{side["row"].fit:.2f}' if side['row'].eligible else 'not ranked' for side in sides.values()],
+        change(fits, both_ranked))
+    if state:
+        add_rank(f'Rank in {state}', 'area', 'area_rank')
+    add_rank('Nationwide rank', 'nationwide', 'national_rank')
+    for factor in scoring.FACTORS:
+        points = [side['row'][f'contribution_{factor}'] for side in sides.values()]
+        add(f'{NAMES[factor]} points toward fit',
+            [f'{value:.2f} (importance {side["weights"][factor]})' if side['row'].eligible
+             else f'not ranked (importance {side["weights"][factor]})' for value, side in zip(points, sides.values())],
+            change(points, both_ranked))
+    for title, field in (('Average temperature that month', 'weather_month_average'),
+                         ('Degrees from target', 'weather_degrees_off')):
+        values = [side['county'][field] for side in sides.values()]
+        add(title, [NOT_AVAILABLE if pd.isna(v) else f'{v:.2f}°F' for v in values],
+            change(values, not any(pd.isna(v) for v in values)))
+
+    st.table(pd.DataFrame(rows, columns=['Measure', *sides, 'Change']).set_index('Measure'))
+    st.caption(f'Results for {name}. Points are importance × factor score ÷ the sum of the importances, and add up to '
+               'the fit score apart from rounding. Changing a weight, the temperature or the month at the top of the page '
+               'starts the trial again from your new choices.')
+
+
 def look_alike(result: pd.DataFrame) -> str:
     """One example of two neighbors in the ranking that show the same fit but have different ranks."""
     ranked = result[result.eligible].sort_values('national_rank')
@@ -580,4 +727,5 @@ result, summary = scoring.rank_counties(table, weights, state)
 show_ranking(table, weights, state, result, summary)
 show_top_chart(table, weights, state, result)
 show_comparison(table, weights, state, result, county_names)
+show_what_if(table, weights, target, month, state, county_names)
 show_methodology(table, weights)
