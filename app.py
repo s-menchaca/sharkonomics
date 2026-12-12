@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import chart_data  # noqa: E402
 import design  # noqa: E402
 import scoring  # noqa: E402
-from chart_data import NAMES, VALUE_FORMAT  # noqa: E402
+from chart_data import MIN_JOBS, NAMES, VALUE_FORMAT  # noqa: E402
 
 DATA = ROOT / 'data_clean' / 'sharkonomics_counties.csv'
 BOUNDARIES = ROOT / 'data_clean' / 'county_boundaries.geojson'  # made by scripts/build_map_data.py
@@ -147,7 +147,7 @@ def why_nothing_ranks(table: pd.DataFrame, state: str, active: list) -> list:
     return reasons
 
 
-def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict) -> None:
+def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, summary: dict, min_jobs: int = 0) -> None:
     if summary['message']:
         st.warning(summary['message'])
         return
@@ -168,11 +168,29 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
         return
 
     # the order comes from scoring.py's ranks, which are computed before any rounding
-    shown = result[result.eligible & result.in_area].sort_values(['national_rank', 'USPS', 'NAME'])
+    shown = chart_data.displayed(table, result, min_jobs)
+    in_area = result[result.eligible & result.in_area]
+    where = f' in {STATE_NAMES[state]}' if state else ''
+    if min_jobs:
+        jobs = table.finance_insurance_jobs_2025.loc[in_area.index]
+        no_count = int(jobs.isna().sum())
+        hidden = f'{len(in_area) - len(shown):,}: counties with fewer than {min_jobs} finance and insurance jobs' + (
+            f', or with no job count because BLS withholds it ({no_count:,})' if no_count else '')
+        if not len(shown):
+            st.warning(f'No ranked county{where} has at least {min_jobs} finance and insurance jobs. The switch hides all '
+                       f'{len(in_area):,}; turn it off to see them.')
+            return
+        st.markdown(f'**Showing {len(shown):,} of {len(in_area):,} ranked '
+                    f"{'county' if len(in_area) == 1 else 'counties'}{where}.** "
+                    + (f'The switch hides {hidden}. Turn it off to see them.' if len(shown) < len(in_area)
+                       else f'The switch hides none of them: every one has at least {min_jobs} jobs.'))
+    else:
+        st.markdown(f'**Showing {len(shown):,} ranked {"county" if len(shown) == 1 else "counties"}{where}.** '
+                    f'The jobs switch is off, so counties with few finance and insurance jobs are included.')
     values = table.loc[shown.index]
     temperature = {AVERAGE: values.weather_month_average, VALUE_LABEL['weather']: values.weather_degrees_off}
     ranking = pd.DataFrame({
-        **({f'Rank in {state}': shown.area_rank.astype(int)} if state else {}),
+        **({'Rank in results': shown.results_rank} if state or min_jobs else {}),
         'Nationwide rank': shown.national_rank.astype(int),
         'County': shown.NAME,
         'State': shown.USPS,
@@ -188,7 +206,12 @@ def show_ranking(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame
                AVERAGE: '{:.2f}', VALUE_LABEL['weather']: '{:.2f}'}
     design.swipe_hint()
     st.dataframe(ranking.style.format(formats, na_rep='no data'), hide_index=True, width='stretch', height=560)
-    st.caption('Rank 1 is the best fit. The order uses unrounded scores, so two counties can show the same fit and '
+    scope = ' and '.join([*([f'in {STATE_NAMES[state]}'] if state else []),
+                          *([f'with at least {min_jobs} finance and insurance jobs'] if min_jobs else [])])
+    st.caption((f'Rank in results counts only the {len(shown):,} counties shown here ({scope}). Nationwide rank counts all '
+                f"{summary['ranked_nationwide']:,} ranked counties and does not change, and neither does the fit score. "
+                if scope else '') +
+               'Rank 1 is the best fit. The order uses unrounded scores, so two counties can show the same fit and '
                'differ in rank. Finance pay: average annual pay of all private finance and insurance jobs in the '
                'county, 2025 (BLS QCEW), not an entry-level salary. Rent: median gross rent a month (rent plus utilities), 2020–2024 '
                'five-year estimate (U.S. Census Bureau ACS). '
@@ -210,29 +233,34 @@ def weather_note(weights: dict) -> str:
     return f'Weather Fit uses your {scoring.MONTHS[month - 1]} target of {target}°F. '
 
 
-def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame) -> None:
-    data = chart_data.top_counties(table, result, weights, state)
+def show_top_chart(table: pd.DataFrame, weights: dict, state, result: pd.DataFrame, min_jobs: int = 0) -> None:
+    data = chart_data.top_counties(table, result, weights, state, min_jobs=min_jobs)
     where = f' in {state}' if state else ''
+    needing = f' with at least {min_jobs} finance and insurance jobs' if min_jobs else ''
     if data.empty:
-        st.subheader(f'Top counties{where}: where the fit score comes from', anchor='chart-top')
-        st.info('No chart: no county can be ranked with these choices.')
+        st.subheader(f'Top counties{where}{needing}: where the fit score comes from', anchor='chart-top')
+        st.info(f'No chart: no ranked county{where} has at least {min_jobs} finance and insurance jobs. Turn the switch off '
+                'to see them.' if min_jobs and (result.eligible & result.in_area).any()
+                else 'No chart: no county can be ranked with these choices.')
         return
 
     colors, ink, surface = chart_style()
     counties = data.drop_duplicates('GEOID')
     count = len(counties)
-    eligible = int((result.eligible & result.in_area).sum())
-    heading = (f'Top {count} counties{where}' if eligible > count
-               else f"{'Only' if count < 10 else 'All'} {count} ranked {'county' if count == 1 else 'counties'}{where}")
+    eligible = len(chart_data.displayed(table, result, min_jobs))
+    heading = (f'Top {count} counties{where}{needing}' if eligible > count
+               else f"{'Only' if count < 10 else 'All'} {count} ranked {'county' if count == 1 else 'counties'}{where}{needing}")
+    scoped = bool(state or min_jobs)
     st.subheader(f'{heading}: where the fit score comes from', anchor='chart-top')
 
     used = [f for f, w in weights.items() if w]
     labels = list(counties.label)
-    y = alt.Y('label:N', sort=labels, title='County (rank)', axis=alt.Axis(labelLimit=340, labelOverlap=False))
+    y = alt.Y('label:N', sort=labels, title='County (rank in results · US rank)' if scoped else 'County (rank)',
+              axis=alt.Axis(labelLimit=340, labelOverlap=False))
     scale = alt.Scale(domain=[0, 122])  # room past 100 for the fit score at the end of each bar
     tips = [alt.Tooltip('county:N', title='County'),
             alt.Tooltip('nationwide_rank:Q', title='Nationwide rank'),
-            *([alt.Tooltip('state_rank:Q', title=f'Rank in {state}')] if state else []),
+            *([alt.Tooltip('results_rank:Q', title='Rank in results')] if scoped else []),
             alt.Tooltip('factor:N', title='Factor'),
             alt.Tooltip('value_text:N', title='Value'),
             alt.Tooltip('factor_score:Q', title='Factor score (0–100)', format='.2f'),
@@ -944,8 +972,11 @@ def show_methodology(table: pd.DataFrame, weights: dict) -> None:
         'Later revisions by the publishers are not included.\n'
         '- **Pay is an industry average.** It includes bonuses and similar pay, and a few very high earners can raise it. '
         'It leaves out government and self-employed work, and finance roles at companies in other industries.\n'
-        '- **Small counties can rank high.** With the presets, some counties near the top have fewer than 20 private '
-        'Finance and Insurance jobs. Compare Counties shows the count, and the Market Size slider can give it weight.\n'
+        '- **Small counties can rank high.** A county with only a handful of private Finance and Insurance jobs can '
+        'score well. Rankings (the table and the Top 10 chart) therefore lists only counties with at least '
+        f'{MIN_JOBS} such jobs unless you turn that switch off. The switch changes neither fit scores nor nationwide '
+        'ranks, and the map, Compare Counties and What If? still include every ranked county. Compare Counties shows the '
+        'job count, and the Market Size slider can give it weight.\n'
         f"- **Pay and job counts are often unavailable.** BLS withholds both for {int(pay_status.get('suppressed', 0)):,} counties to protect "
         f"employers’ confidentiality, including Washington, DC, and has no row for {int(pay_status.get('no BLS row', 0)):,} "
         'more.\n'
@@ -973,11 +1004,12 @@ st.session_state.setdefault('weather_month', scoring.DEFAULT_MONTH)
 
 st.session_state.setdefault('state', NATIONWIDE)
 st.session_state.setdefault('view', 'Home')
+st.session_state.setdefault('min_jobs', True)  # the Rankings jobs switch starts on
 # A control that is not drawn in the current view would lose its value. Writing each one back keeps it, so
 # preferences, county picks and trial settings survive moving between views.
 for key in list(st.session_state):
     if key.startswith(('weight_', 'whatif_', 'weather_')) or key in ('preset', 'state', 'county_a', 'county_b',
-                                                                       'map_county', 'map_clicks'):
+                                                                       'map_county', 'map_clicks', 'min_jobs'):
         st.session_state[key] = st.session_state[key]
 
 # the visitor's choices, read before any view is drawn so every view scores the same way
@@ -1027,9 +1059,24 @@ def show_preferences() -> None:
 
 def show_rankings() -> None:
     st.header('Rankings', anchor='rankings')
-    st.caption(f"{weights_line().replace('**', '')} · Area: {state_label(st.session_state.state)}. Change them in Preferences.")
-    show_ranking(table, weights, state, result, summary)
-    show_top_chart(table, weights, state, result)
+    st.caption(f"{weights_line().replace('**', '')}. Change the weights in Preferences.")
+    with st.container(key='rank_bar'):  # the same state as in Preferences and The Feeding Grounds
+        pick, reset, jobs = st.columns([3, 1.2, 3.4], vertical_alignment='bottom')
+        with pick:
+            state_picker('state_rankings', 'State')
+        reset.button('Show all', key='show_all_rankings', on_click=show_all_states, width='stretch')
+        jobs.toggle(f'At least {MIN_JOBS} finance and insurance jobs', key='min_jobs',
+                    help='Hides counties with fewer private Finance and Insurance jobs (BLS QCEW, 2025 average) than this, and '
+                         'counties where BLS withholds the count. It changes only this Rankings table and the Top 10 chart. '
+                         'Fit scores and nationwide ranks stay the same, and the map, Compare Counties and What If? still '
+                         'include every ranked county.')
+    min_jobs = MIN_JOBS if st.session_state.min_jobs else 0
+    st.caption(f"The switch applies to Rankings only (the table and the Top 10 chart). {'On: ' if min_jobs else 'Off: '}"
+               + (f'counties need at least {MIN_JOBS} private finance and insurance jobs to be listed. '
+                  if min_jobs else 'every ranked county is listed. ')
+               + 'Fit scores and nationwide ranks never change with it or with the state.')
+    show_ranking(table, weights, state, result, summary, min_jobs)
+    show_top_chart(table, weights, state, result, min_jobs)
 
 
 view = st.session_state.view

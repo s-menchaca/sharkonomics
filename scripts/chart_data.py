@@ -30,19 +30,35 @@ def source_note(weights: dict) -> str:
         note = note[:-1] + '; temperature, NOAA NCEI nClimDiv county monthly averages, 2016–2025 (downloaded 2026-12-11).'
     return note
 
-TOP_COLUMNS = ['position', 'GEOID', 'county', 'state', 'nationwide_rank', 'state_rank', 'label', 'factor_key', 'factor',
-               'weight', 'value', 'value_text', 'factor_score', 'points', 'start', 'end', 'fit']
+TOP_COLUMNS = ['position', 'GEOID', 'county', 'state', 'nationwide_rank', 'state_rank', 'results_rank', 'label',
+               'factor_key', 'factor', 'weight', 'value', 'value_text', 'factor_score', 'points', 'start', 'end', 'fit']
+MIN_JOBS = 100  # the Rankings switch: at least this many private Finance and Insurance jobs (BLS QCEW, 2025)
 
 
-def top_counties(table: pd.DataFrame, result: pd.DataFrame, weights: dict, state=None, limit: int = 10) -> pd.DataFrame:
+def displayed(table: pd.DataFrame, result: pd.DataFrame, min_jobs: int = 0) -> pd.DataFrame:
+    """The ranked counties of the chosen area, best first, as Rankings shows them.
+
+    With min_jobs, a county needs at least that many Finance and Insurance jobs; a county with no job count (BLS withholds
+    it) cannot show it and is left out. Scores and nationwide ranks come from scoring.py and are never changed here.
+    results_rank counts only the counties that are shown, and shares a rank where nationwide ranks tie.
+    """
+    shown = result[result.eligible & result.in_area].sort_values(['national_rank', 'USPS', 'NAME'])
+    if min_jobs:
+        shown = shown[table.finance_insurance_jobs_2025.loc[shown.index] >= min_jobs]
+    return shown.assign(results_rank=shown.national_rank.rank(method='min').astype(int))
+
+
+def top_counties(table: pd.DataFrame, result: pd.DataFrame, weights: dict, state=None, limit: int = 10,
+                 min_jobs: int = 0) -> pd.DataFrame:
     """The first `limit` rows of the ranking table, one row per factor with a weight above 0."""
-    shown = result[result.eligible & result.in_area].sort_values(['national_rank', 'USPS', 'NAME']).head(limit)
+    shown = displayed(table, result, min_jobs).head(limit)
     rows = []
     for position, (i, county) in enumerate(shown.iterrows(), start=1):
         nationwide = int(county.national_rank)
         in_state = int(county.area_rank) if state else None
-        label = (f'{state} #{in_state} · US #{nationwide} · {county.NAME}' if state
-                 else f'#{nationwide} · {county.NAME}, {county.USPS}')
+        in_results = int(county.results_rank)
+        label = (f'Results #{in_results} · US #{nationwide} · {county.NAME}' + ('' if state else f', {county.USPS}')
+                 if state or min_jobs else f'#{nationwide} · {county.NAME}, {county.USPS}')
         start = 0.0
         for factor, (column, _) in scoring.FACTORS.items():
             if not weights[factor]:
@@ -50,7 +66,7 @@ def top_counties(table: pd.DataFrame, result: pd.DataFrame, weights: dict, state
             points = float(county[f'contribution_{factor}'])
             value = float(table[column][i])
             rows.append([position, county.GEOID, f'{county.NAME}, {county.USPS}', county.USPS, nationwide, in_state,
-                         label, factor, NAMES[factor], weights[factor], value, VALUE_WITH_UNIT[factor].format(value),
+                         in_results, label, factor, NAMES[factor], weights[factor], value, VALUE_WITH_UNIT[factor].format(value),
                          float(county[f'score_{factor}']), points, start, start + points, float(county.fit)])
             start += points
     return pd.DataFrame(rows, columns=TOP_COLUMNS)

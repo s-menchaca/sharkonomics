@@ -91,7 +91,7 @@ def top_chart(table, result, weights) -> None:
     finish(fig, ax, f'{settings(weights)} Bar length is the fit score; each segment is weight × factor score ÷ sum of weights. '
                     f'{int(result.eligible.sum()):,} of {len(table):,} counties have all values needed. '
                     f'{chart_data.source_note(weights)}', OUT / f'sharkonomics_top10{suffix(weights)}.png')
-    data.drop(columns=['factor_key', 'label', 'state_rank']).to_csv(OUT / f'sharkonomics_top10{suffix(weights)}.csv', index=False)
+    data.drop(columns=['factor_key', 'label', 'state_rank', 'results_rank']).to_csv(OUT / f'sharkonomics_top10{suffix(weights)}.csv', index=False)
     report('top10', data, 'points', f'category axis {counties.label.iloc[0]} to {counties.label.iloc[-1]}')
     print(f'       bar totals {counties.fit.min():.4f} to {counties.fit.max():.4f}; largest gap to fit {gap:.1e}')
 
